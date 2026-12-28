@@ -1,0 +1,7 @@
+.toolchain/
+.venv/
+build/
+.dep/
+__pycache__/
+*.pyc
+.DS_Store

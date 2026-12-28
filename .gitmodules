@@ -1,0 +1,6 @@
+[submodule "third_party/ESP8266_NONOS_SDK"]
+	path = third_party/ESP8266_NONOS_SDK
+	url = https://github.com/espressif/ESP8266_NONOS_SDK.git
+[submodule "third_party/ChibiOS"]
+	path = third_party/ChibiOS
+	url = https://github.com/ChibiOS/ChibiOS.git
