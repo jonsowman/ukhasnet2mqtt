@@ -230,6 +230,7 @@ rfm status                   config/presence, version, mode, IRQ flags, RSSI, co
 rfm version                  read RegVersion (expected 0x24)
 rfm init                     reset and reapply the RX configuration
 rfm reset                    pulse the hardware reset only
+rfm raw [on|off]             print every received radio packet to the USB console
 rfm reg <addr> [value]       read/write a register, decimal or 0x hex (e.g. rfm reg 0x10)
 
 htu status                   HTU21D readings, counters and next packet sequence
@@ -268,6 +269,18 @@ The RFM69HW is configured at boot as a **receive-only** UKHASnet radio:
 SPI1 (`PB3` SCK, `PB4` MISO, `PB5` MOSI), `PB9` NSS and `PA15` reset are used. The
 STM32 polls the radio for received packets, reads the FIFO and RSSI, flashes the 868 LED,
 queues uploads, and forwards raw packets to the ESP for UKHASnet parsing and MQTT publishing.
+
+For radio debugging, enable raw console output:
+
+```text
+rfm raw on
+RFM RX len=24 rssi=-72 crc=1 ascii="0aT21.53H40.12[AB]" hex=30 61 54 ...
+rfm raw off
+```
+
+Raw mode prints every packet that reaches the RFM69 FIFO, with length, RSSI, CRC status,
+printable ASCII rendering and hex bytes. Packets continue to go through the normal MQTT upload
+path while raw mode is enabled.
 
 ### HTU21D and gateway packets
 

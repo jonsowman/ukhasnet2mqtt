@@ -17,6 +17,8 @@
 static THD_WORKING_AREA(waUsbThread, 0x300);
 static THD_WORKING_AREA(waRfmRxThread, 1024);
 
+static volatile bool rfm_raw_mode;
+
 static void esp_passthrough(BaseSequentialStream *chp, bool bootloader)
 {
     SerialUSBDriver *sdu = usb_cdc_sdu();
@@ -204,7 +206,7 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
                  "rfm init=%u present=%u version=0x%02x opmode=0x%02x "
                  "irq1=0x%02x irq2=0x%02x rssi_raw=%u rssi=%d init_count=%lu "
                  "init_failures=%lu resets=%lu rx_packets=%lu rx_crc_errors=%lu "
-                 "rx_length_errors=%lu last_len=%u last_rssi=%d\r\n",
+                 "rx_length_errors=%lu last_len=%u last_rssi=%d raw=%u\r\n",
                  st.initialized ? 1u : 0u,
                  st.present ? 1u : 0u,
                  st.version,
@@ -220,7 +222,8 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
                  (unsigned long)st.rx_crc_errors,
                  (unsigned long)st.rx_length_errors,
                  st.last_packet_len,
-                 st.last_rssi_dbm);
+                 st.last_rssi_dbm,
+                 rfm_raw_mode ? 1u : 0u);
         return;
     }
 
@@ -241,6 +244,26 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
     if (argc == 1 && strcmp(argv[0], "reset") == 0) {
         rfm69_reset();
         chprintf(chp, "rfm reset (run 'rfm init' to reconfigure)\r\n");
+        return;
+    }
+
+    if (argc >= 1 && argc <= 2 && strcmp(argv[0], "raw") == 0) {
+        if (argc == 1) {
+            chprintf(chp, "rfm raw mode %s\r\n",
+                     rfm_raw_mode ? "on" : "off");
+            return;
+        }
+        if (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "1") == 0) {
+            rfm_raw_mode = true;
+            chprintf(chp, "rfm raw mode on\r\n");
+            return;
+        }
+        if (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "0") == 0) {
+            rfm_raw_mode = false;
+            chprintf(chp, "rfm raw mode off\r\n");
+            return;
+        }
+        chprintf(chp, "Usage: rfm raw <on|off>\r\n");
         return;
     }
 
@@ -268,7 +291,8 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
     }
 
     chprintf(chp,
-             "Usage: rfm [status|version|init|reset|reg <addr> [value]]\r\n");
+             "Usage: rfm [status|version|init|reset|raw <on|off>|"
+             "reg <addr> [value]]\r\n");
 }
 
 static void print_temp(BaseSequentialStream *chp, int16_t temp_x100)
@@ -486,6 +510,31 @@ static ShellConfig shell_cfg = {
     shell_commands
 };
 
+static void rfm_print_raw_packet(const rfm69_packet_t *pkt)
+{
+    SerialUSBDriver *sdu = usb_cdc_sdu();
+    if (sdu == NULL || sdu->config == NULL || sdu->config->usbp == NULL ||
+        sdu->config->usbp->state != USB_ACTIVE) {
+        return;
+    }
+
+    BaseSequentialStream *chp = (BaseSequentialStream *)sdu;
+    chprintf(chp, "RFM RX len=%u rssi=%d crc=%u ascii=\"",
+             pkt->len, pkt->rssi_dbm, pkt->crc_ok ? 1u : 0u);
+    for (uint8_t i = 0; i < pkt->len; i++) {
+        uint8_t c = pkt->data[i];
+        chSequentialStreamPut(chp, (c >= 0x20u && c <= 0x7Eu) ? c : '.');
+    }
+    chprintf(chp, "\" hex=");
+    for (uint8_t i = 0; i < pkt->len; i++) {
+        chprintf(chp, "%02x", pkt->data[i]);
+        if (i + 1 < pkt->len) {
+            chprintf(chp, " ");
+        }
+    }
+    chprintf(chp, "\r\n");
+}
+
 static THD_FUNCTION(rfm_rx_thread, arg)
 {
     (void)arg;
@@ -496,6 +545,9 @@ static THD_FUNCTION(rfm_rx_thread, arg)
     while (true) {
         rfm69_packet_t pkt;
         if (rfm69_poll_packet(&pkt)) {
+            if (rfm_raw_mode) {
+                rfm_print_raw_packet(&pkt);
+            }
             link_request_upload(pkt.data, pkt.len, pkt.rssi_dbm, 0);
             palSetPad(GPIOC, GPIOC_LED_868);
             led_since = chVTGetSystemTime();
