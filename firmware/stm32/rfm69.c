@@ -259,9 +259,13 @@ bool rfm69_poll_packet(rfm69_packet_t *out)
     rfm_read_burst_unlocked(RFM69_REG_FIFO, out->data, len);
     uint8_t rssi_raw = rfm_read_reg_unlocked(RFM69_REG_RSSI_VALUE);
 
-    /* Reading the FIFO empty clears PayloadReady/CrcOk; AutoRxRestart
-     * re-arms reception. Do NOT bounce through standby here: doing so
-     * left the receiver deaf after the first packet on hardware. */
+    /* Reading the FIFO empty clears PayloadReady/CrcOk, and forcing the
+     * RxRestart bit avoids the RFM69 RX deadlock where AutoRxRestart
+     * leaves the receiver waiting forever for a FIFO clear. Do NOT bounce
+     * through standby here: that also left the receiver deaf on hardware. */
+    uint8_t pktcfg2 = rfm_read_reg_unlocked(RFM69_REG_PACKET_CONFIG2);
+    rfm_write_reg_unlocked(RFM69_REG_PACKET_CONFIG2,
+                           (uint8_t)(pktcfg2 | RFM69_PACKET_CONFIG2_RXRESTART));
     rx_packets++;
     if (!crc_ok) {
         rx_crc_errors++;
