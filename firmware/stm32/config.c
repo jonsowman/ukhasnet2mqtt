@@ -170,15 +170,13 @@ bool config_set_auth(const char *user, const char *pass)
 bool config_set_origin(const char *origin)
 {
     size_t len = strlen(origin);
-    if (len == 0 || len > UKHAS_CFG_ORIGIN_MAX) {
+    /* Gateway identity is also the UKHASnet node ID: A-Z, 0-9, max 16. */
+    if (len == 0 || len > 16u) {
         return false;
     }
     for (size_t i = 0; i < len; i++) {
         char c = origin[i];
-        if (!((c >= 'a' && c <= 'z') ||
-              (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') ||
-              c == '_' || c == '-' || c == '.')) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
             return false;
         }
     }

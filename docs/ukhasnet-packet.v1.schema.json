@@ -19,7 +19,7 @@
     },
     "gateway": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_.-]+$"
+      "pattern": "^[A-Z0-9]{1,16}$"
     },
     "received_at": {
       "type": "string",

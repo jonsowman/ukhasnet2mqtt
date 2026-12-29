@@ -23,8 +23,9 @@ retired `ukhas.net` HTTP service to a self-hosted or public MQTT broker.
 ```
 
 - **STM32F072:** application controller, USB CDC shell, persistent configuration, framing,
-  link state machine, and a receive-only RFM69HW SPI driver/configuration. Future work:
-  RFM69 packet receive pipeline into the MQTT upload path.
+  link state machine, receive-only RFM69HW SPI driver/receive pipeline, and HTU21D
+  temperature/humidity telemetry. The gateway also publishes periodic UKHASnet packets for
+  its own onboard sensor readings.
 - **ESP8266:** network coprocessor for Wi-Fi, MQTT connection/reconnect, QoS 1 publish, and
   JSON payload construction. It uses plain MQTT (no TLS), suitable for a local broker.
 - **USB shell:** `cfg` commands configure Wi-Fi and MQTT settings; `esp` commands inspect/reset
@@ -214,7 +215,7 @@ ChibiOS's command line; only the application-specific commands are listed below
 cfg broker <host> <port>     MQTT broker IP/hostname and port (e.g. 1883)
 cfg wifi <ssid> <password>   Wi-Fi station credentials
 cfg auth <user|-> <pass|->   MQTT username/password; `-` means empty/anonymous
-cfg origin <name>            gateway identity / MQTT topic gateway segment
+cfg origin <name>            gateway/node ID (A-Z, 0-9, max 16); MQTT gateway + path origin
 cfg show                     print current persisted settings
 cfg clear                    reset settings to defaults and save
 
@@ -230,6 +231,11 @@ rfm version                  read RegVersion (expected 0x24)
 rfm init                     reset and reapply the RX configuration
 rfm reset                    pulse the hardware reset only
 rfm reg <addr> [value]       read/write a register, decimal or 0x hex (e.g. rfm reg 0x10)
+
+htu status                   HTU21D readings, counters and next packet sequence
+htu read                     read temperature and humidity immediately
+htu send                     read HTU21D and queue a gateway-originated packet now
+htu init                     reset/reinitialise the HTU21D and I2C2 bus
 ```
 
 Configuration example:
@@ -263,6 +269,24 @@ SPI1 (`PB3` SCK, `PB4` MISO, `PB5` MOSI), `PB9` NSS and `PA15` reset are used. T
 STM32 polls the radio for received packets, reads the FIFO and RSSI, flashes the 868 LED,
 queues uploads, and forwards raw packets to the ESP for UKHASnet parsing and MQTT publishing.
 
+### HTU21D and gateway packets
+
+The HTU21D temperature/humidity sensor is read over I2C2 (`PB10` SCL, `PB11` SDA, address
+`0x40`). Every 180 seconds the STM32 reads the sensor and queues a gateway-originated
+UKHASnet packet for MQTT, for example:
+
+```text
+0aT21.53H40.12[MYGATEWAY]
+```
+
+- TTL `0`; sequence `a`, then `b`..`z` wrapping to `b`
+- `T` and `H` fields in degrees Celsius and percent RH
+- Path contains the configured gateway/node ID
+- Published as a normal v1 packet with `rssi_dbm: 0` and topic
+  `ukhasnet/v1/rx/<gateway>/<gateway>`
+
+Use `htu send` to trigger an immediate packet for testing or `htu read` to check the sensor.
+
 ## Current status and limitations
 
 - ESP8266 Wi-Fi/MQTT firmware builds and runs; MQTT client uses MQTT 3.1.1 with QoS 1 and
@@ -270,6 +294,8 @@ queues uploads, and forwards raw packets to the ESP for UKHASnet parsing and MQT
 - The v1 MQTT packet representation and JSON Schema are implemented in firmware: the ESP
   parses UKHASnet packets, timestamps them via SNTP, publishes valid and invalid packets to
   `ukhasnet/v1/rx/...`, and the STM32 RFM69 receive thread forwards received packets.
+- The HTU21D sensor is working over I2C2; `htu read`, `htu status` and `htu send` are
+  implemented, and the gateway queues its own T/H packet every 180 seconds.
 - Received_at timestamps require the ESP to reach `pool.ntp.org` (SNTP); early packets before
   time sync are reported as not ready.
 - STM32 firmware builds, flashes, resets the ESP, exchanges config and link frames, persists

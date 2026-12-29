@@ -89,6 +89,9 @@ using stop-and-wait ACKs. Once both are ACKed, normal `PING` traffic starts ever
   received before time synchronization are reported as `UPLOAD_NOT_READY`.
 - `age_ms` is the queueing/upload age in milliseconds; the ESP subtracts it from the
   publish time when deriving `received_at`.
+- Gateway-originated sensor packets use the same `UPLOAD` message with `rssi=0` and a packet
+  path containing the gateway's configured node ID; they are parsed and published like any
+  other valid packet.
 - Publish uses **QoS 1**, **retain=false**.
 - TLS is **not supported** in this build (plain MQTT only).
 - `UPLOAD_RESULT` is sent after receiving the broker's PUBACK (or on error/timeout).

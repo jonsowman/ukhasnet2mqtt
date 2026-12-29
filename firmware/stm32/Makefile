@@ -54,6 +54,8 @@ CSRC = $(STARTUPSRC) \
        main.c \
        link.c \
        config.c \
+       htu21.c \
+       sensor.c \
        rfm69.c \
        usb_cdc.c \
        $(ROOT)/common/src/link_protocol.c

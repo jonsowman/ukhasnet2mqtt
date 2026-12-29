@@ -7,6 +7,8 @@
 #include "link_protocol.h"
 #include "config.h"
 #include "rfm69.h"
+#include "htu21.h"
+#include "sensor.h"
 
 #include <string.h>
 
@@ -269,6 +271,92 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
              "Usage: rfm [status|version|init|reset|reg <addr> [value]]\r\n");
 }
 
+static void print_temp(BaseSequentialStream *chp, int16_t temp_x100)
+{
+    int32_t temp = temp_x100;
+    const char *sign = "";
+    if (temp < 0) {
+        sign = "-";
+        temp = -temp;
+    }
+    chprintf(chp, "%s%ld.%02ld", sign, (long)(temp / 100),
+             (long)(temp % 100));
+}
+
+static void print_humidity(BaseSequentialStream *chp, uint16_t hum_x100)
+{
+    chprintf(chp, "%lu.%02lu", (unsigned long)(hum_x100 / 100),
+             (unsigned long)(hum_x100 % 100));
+}
+
+static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
+{
+    if (argc == 0 || (argc == 1 && strcmp(argv[0], "status") == 0)) {
+        htu21_status_t hs;
+        sensor_status_t ss;
+        htu21_get_status(&hs);
+        sensor_get_status(&ss);
+        chprintf(chp,
+                 "htu init=%u present=%u last_ok=%u temp=",
+                 hs.initialized ? 1u : 0u,
+                 hs.present ? 1u : 0u,
+                 hs.last_read_ok ? 1u : 0u);
+        print_temp(chp, hs.temp_c_x100);
+        chprintf(chp, " rh=");
+        print_humidity(chp, hs.humidity_x100);
+        chprintf(chp,
+                 " reads=%lu errors=%lu last_error=%u seq=%c packets=%lu "
+                 "send_failed=%lu interval=%lu\r\n",
+                 (unsigned long)hs.reads_ok,
+                 (unsigned long)hs.reads_failed,
+                 hs.last_error,
+                 ss.next_sequence,
+                 (unsigned long)ss.packets_queued,
+                 (unsigned long)ss.packets_failed,
+                 (unsigned long)SENSOR_INTERVAL_MS);
+        return;
+    }
+
+    if (argc == 1 && strcmp(argv[0], "read") == 0) {
+        int16_t temp_x100;
+        uint16_t hum_x100;
+        if (!htu21_read(&temp_x100, &hum_x100)) {
+            htu21_status_t hs;
+            htu21_get_status(&hs);
+            chprintf(chp, "htu read FAILED (last_error=%u)\r\n",
+                     hs.last_error);
+            return;
+        }
+        chprintf(chp, "htu temp=");
+        print_temp(chp, temp_x100);
+        chprintf(chp, " rh=");
+        print_humidity(chp, hum_x100);
+        chprintf(chp, "\r\n");
+        return;
+    }
+
+    if (argc == 1 && strcmp(argv[0], "send") == 0) {
+        char packet[UKHAS_UPLOAD_DATA_MAX + 1];
+        if (!sensor_send_now(packet, sizeof(packet))) {
+            chprintf(chp, "htu send FAILED\r\n");
+            return;
+        }
+        chprintf(chp, "htu packet queued: %s\r\n", packet);
+        return;
+    }
+
+    if (argc == 1 && strcmp(argv[0], "init") == 0) {
+        htu21_init();
+        htu21_status_t hs;
+        htu21_get_status(&hs);
+        chprintf(chp, "htu init done, present=%u last_error=%u\r\n",
+                 hs.present ? 1u : 0u, hs.last_error);
+        return;
+    }
+
+    chprintf(chp, "Usage: htu [status|read|send|init]\r\n");
+}
+
 static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
 {
     if (argc == 2 && strcmp(argv[0], "pt") == 0) {
@@ -358,6 +446,7 @@ static const ShellCommand shell_commands[] = {
     {"esp", cmd_esp},
     {"cfg", cmd_cfg},
     {"rfm", cmd_rfm},
+    {"htu", cmd_htu},
     {NULL, NULL}
 };
 
@@ -417,8 +506,10 @@ int main(void)
     chSysInit();
 
     config_init();
+    htu21_init();
     rfm69_init();
     link_start();
+    sensor_start();
     chThdCreateStatic(waRfmRxThread, sizeof(waRfmRxThread), NORMALPRIO,
                       rfm_rx_thread, NULL);
     chThdCreateStatic(waUsbThread, sizeof(waUsbThread), NORMALPRIO,

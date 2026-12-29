@@ -20,7 +20,8 @@ The normative JSON Schema is in
 ## Terminology
 
 - **Gateway** — the dongle/receiver publishing the packet to MQTT. Its identity comes from the
-  existing configurable `origin` setting; there is no separate gateway ID configuration.
+  existing configurable `origin` setting (a valid UKHASnet node ID: `A-Z`, `0-9`, max 16
+  characters); there is no separate gateway ID configuration.
 - **Packet origin** — the node that originated the radio packet. This is the first entry in
   the packet path (`packet.path[0]`).
 - **Raw packet** — the ASCII Layer 3 packet bytes received over the air, including TTL,
@@ -77,7 +78,7 @@ Every packet payload is a JSON object with these top-level members:
 | `schema` | string | yes | Fixed value `"ukhasnet.packet.v1"` |
 | `gateway` | string | yes | Gateway identity; matches the `<gateway>` topic segment |
 | `received_at` | string | yes | Gateway reception timestamp, RFC 3339/ISO 8601 UTC with milliseconds (e.g. `2026-12-29T12:34:56.123Z`) |
-| `rssi_dbm` | integer | yes | RFM69 RSSI of the received packet in dBm |
+| `rssi_dbm` | integer | yes | RFM69 RSSI of the received packet in dBm; `0` for gateway-generated local packets (e.g. onboard sensor telemetry) |
 | `age_ms` | integer | yes | Milliseconds between reception and MQTT publish, >= 0 |
 | `packet` | object | yes | Valid or invalid packet object (see below) |
 

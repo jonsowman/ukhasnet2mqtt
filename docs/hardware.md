@@ -9,7 +9,7 @@ hardware with the ukhasnet2mqtt MQTT bridge firmware.
 - **MCU:** STM32F072xB (Cortex-M0), 128 KiB flash at `0x08000000`
 - **Wi-Fi:** ESP8266 module (ESP-03/ESP-07 style, 512 KiB SPI flash confirmed)
 - **Radio:** HopeRF RFM69HW (UKHASnet 869.5 MHz)
-- **Optional sensor:** HTU21D temperature/humidity over I²C2
+- **Sensor:** HTU21D temperature/humidity over I²C2 (address `0x40`; used for gateway telemetry)
 - **Host interface:** STM32 native USB full-speed device (CDC-ACM virtual COM port)
 - **Debug:** SWD on PA13/PA14
 
