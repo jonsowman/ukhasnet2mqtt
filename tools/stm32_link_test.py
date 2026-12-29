@@ -17,7 +17,8 @@ STATUS_RE = re.compile(
     r"ready_events=(\d+) rx_frames=(\d+) rx_errors=(\d+) resets=(\d+) "
     r"config_acks=(\d+) config_errors=(\d+) "
     r"uploads_sent=(\d+) uploads_ok=(\d+) uploads_failed=(\d+) "
-    r"upload_timeouts=(\d+) last_pong_seq=(\d+) last_pong_len=(\d+) "
+    r"upload_timeouts=(\d+) uploads_queued=(\d+) uploads_dropped=(\d+) "
+    r"last_pong_seq=(\d+) last_pong_len=(\d+) "
     r"last_upload_status=(\d+)"
 )
 
@@ -47,7 +48,8 @@ def query_status(ser, timeout=2.0):
         "pings", "pongs", "timeouts", "pong_errors", "ready_events",
         "rx_frames", "rx_errors", "resets", "config_acks", "config_errors",
         "uploads_sent", "uploads_ok", "uploads_failed", "upload_timeouts",
-        "last_pong_seq", "last_pong_len", "last_upload_status",
+        "uploads_queued", "uploads_dropped", "last_pong_seq", "last_pong_len",
+        "last_upload_status",
     ]
     return dict(zip(keys, map(int, match.groups()))), data
 

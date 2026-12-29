@@ -47,6 +47,14 @@
 #define RFM69_FIFO_SIZE             64u
 
 #define RFM69_IRQFLAGS2_PAYLOADREADY 0x04u
+#define RFM69_IRQFLAGS2_CRCOK        0x02u
+
+typedef struct {
+    uint8_t data[RFM69_FIFO_SIZE];
+    uint8_t len;
+    int16_t rssi_dbm;
+    bool crc_ok;
+} rfm69_packet_t;
 
 typedef struct {
     bool initialized;
@@ -60,6 +68,11 @@ typedef struct {
     uint32_t init_count;
     uint32_t init_failures;
     uint32_t resets;
+    uint32_t rx_packets;
+    uint32_t rx_crc_errors;
+    uint32_t rx_length_errors;
+    uint8_t last_packet_len;
+    int16_t last_rssi_dbm;
 } rfm69_status_t;
 
 /* Starts SPI1 once, resets the radio and applies the UKHASnet RX config. */
@@ -67,6 +80,9 @@ bool rfm69_init(void);
 
 /* Hardware reset pulse on PA15 (does not reconfigure the radio). */
 void rfm69_reset(void);
+
+/* Polls PAYLOADREADY; if a packet is waiting, reads and clears it. */
+bool rfm69_poll_packet(rfm69_packet_t *out);
 
 uint8_t rfm69_read_reg(uint8_t reg);
 void rfm69_write_reg(uint8_t reg, uint8_t val);

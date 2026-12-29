@@ -13,6 +13,7 @@
 #define SHELL_WA_SIZE   THD_WORKING_AREA_SIZE(1024)
 
 static THD_WORKING_AREA(waUsbThread, 0x300);
+static THD_WORKING_AREA(waRfmRxThread, 1024);
 
 static void esp_passthrough(BaseSequentialStream *chp, bool bootloader)
 {
@@ -200,7 +201,8 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
         chprintf(chp,
                  "rfm init=%u present=%u version=0x%02x opmode=0x%02x "
                  "irq1=0x%02x irq2=0x%02x rssi_raw=%u rssi=%d init_count=%lu "
-                 "init_failures=%lu resets=%lu\r\n",
+                 "init_failures=%lu resets=%lu rx_packets=%lu rx_crc_errors=%lu "
+                 "rx_length_errors=%lu last_len=%u last_rssi=%d\r\n",
                  st.initialized ? 1u : 0u,
                  st.present ? 1u : 0u,
                  st.version,
@@ -211,7 +213,12 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
                  st.rssi_dbm,
                  (unsigned long)st.init_count,
                  (unsigned long)st.init_failures,
-                 (unsigned long)st.resets);
+                 (unsigned long)st.resets,
+                 (unsigned long)st.rx_packets,
+                 (unsigned long)st.rx_crc_errors,
+                 (unsigned long)st.rx_length_errors,
+                 st.last_packet_len,
+                 st.last_rssi_dbm);
         return;
     }
 
@@ -286,7 +293,8 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
                  "timeouts=%lu pong_errors=%lu ready_events=%lu rx_frames=%lu "
                  "rx_errors=%lu resets=%lu config_acks=%lu config_errors=%lu "
                  "uploads_sent=%lu uploads_ok=%lu uploads_failed=%lu "
-                 "upload_timeouts=%lu last_pong_seq=%u last_pong_len=%u "
+                 "upload_timeouts=%lu uploads_queued=%lu uploads_dropped=%lu "
+                 "last_pong_seq=%u last_pong_len=%u "
                  "last_upload_status=%u\r\n",
                  st.esp_ready ? 1u : 0u,
                  st.protocol_version,
@@ -308,6 +316,8 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
                  (unsigned long)st.uploads_ok,
                  (unsigned long)st.uploads_failed,
                  (unsigned long)st.upload_timeouts,
+                 (unsigned long)st.uploads_queued,
+                 (unsigned long)st.uploads_dropped,
                  st.last_pong_seq,
                  st.last_pong_len,
                  st.last_upload_status);
@@ -356,6 +366,29 @@ static ShellConfig shell_cfg = {
     shell_commands
 };
 
+static THD_FUNCTION(rfm_rx_thread, arg)
+{
+    (void)arg;
+    chRegSetThreadName("rfmrx");
+
+    bool led_on = false;
+    systime_t led_since = 0;
+    while (true) {
+        rfm69_packet_t pkt;
+        if (rfm69_poll_packet(&pkt)) {
+            link_request_upload(pkt.data, pkt.len, pkt.rssi_dbm, 0);
+            palSetPad(GPIOC, GPIOC_LED_868);
+            led_since = chVTGetSystemTime();
+            led_on = true;
+        }
+        if (led_on && chVTTimeElapsedSinceX(led_since) >= MS2ST(500)) {
+            palClearPad(GPIOC, GPIOC_LED_868);
+            led_on = false;
+        }
+        chThdSleepMilliseconds(10);
+    }
+}
+
 static THD_FUNCTION(usb_thread, arg)
 {
     (void)arg;
@@ -386,6 +419,8 @@ int main(void)
     config_init();
     rfm69_init();
     link_start();
+    chThdCreateStatic(waRfmRxThread, sizeof(waRfmRxThread), NORMALPRIO,
+                      rfm_rx_thread, NULL);
     chThdCreateStatic(waUsbThread, sizeof(waUsbThread), NORMALPRIO,
                       usb_thread, NULL);
 

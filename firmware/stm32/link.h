@@ -29,6 +29,8 @@ typedef struct {
     uint32_t uploads_ok;
     uint32_t uploads_failed;
     uint32_t upload_timeouts;
+    uint32_t uploads_queued;
+    uint32_t uploads_dropped;
     uint8_t last_pong_seq;
     uint8_t last_pong_len;
     uint8_t last_upload_status;
@@ -38,7 +40,7 @@ void link_start(void);
 void link_request_ping(void);
 void link_request_reset(void);
 void link_notify_config_changed(void);
-bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi, uint32_t age);
+bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi, uint32_t age_ms);
 void link_get_status(link_status_t *out);
 void link_prepare_passthrough(void);
 

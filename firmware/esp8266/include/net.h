@@ -15,7 +15,7 @@ void net_mqtt_set(const char *host, uint8_t host_len, uint16_t port,
                   const char *pass, uint8_t pass_len,
                   const char *origin, uint8_t origin_len);
 void net_upload(uint8_t seq, const uint8_t *data, uint8_t len,
-                int16_t rssi, uint32_t age);
+                int16_t rssi, uint32_t age_ms);
 
 uint8_t net_wifi_state(void);
 uint8_t net_mqtt_state(void);

@@ -12,6 +12,7 @@
 #define UPLOAD_TIMEOUT_MS         5000
 #define CONFIG_RETRIES_MAX        2
 #define ESP_READY_TIMEOUT_MS      5000
+#define UPLOAD_QUEUE_LEN          4
 
 static THD_WORKING_AREA(waLinkThread, 1024);
 
@@ -63,11 +64,18 @@ static volatile bool passthrough_active;
 static bool config_dirty;
 static uint8_t config_stage;
 
-static bool upload_requested;
-static uint8_t upload_data[UKHAS_UPLOAD_DATA_MAX];
-static uint8_t upload_data_len;
-static int16_t upload_rssi;
-static uint32_t upload_age;
+typedef struct {
+    uint8_t data[UKHAS_UPLOAD_DATA_MAX];
+    uint8_t len;
+    int16_t rssi;
+    uint32_t age_ms;
+    systime_t queued_at;
+} upload_item_t;
+
+static upload_item_t upload_queue[UPLOAD_QUEUE_LEN];
+static uint8_t upload_head;
+static uint8_t upload_tail;
+static uint8_t upload_count;
 
 static uint32_t pings_sent;
 static uint32_t pongs_received;
@@ -83,6 +91,7 @@ static uint32_t uploads_sent;
 static uint32_t uploads_ok;
 static uint32_t uploads_failed;
 static uint32_t upload_timeouts;
+static uint32_t uploads_dropped;
 static uint8_t last_pong_seq;
 static uint8_t last_pong_len;
 static uint8_t last_upload_status;
@@ -219,12 +228,12 @@ static void send_config_mqtt(uint8_t seq)
 }
 
 static void send_upload_now(uint8_t seq, const uint8_t *data, uint8_t len,
-                            int16_t rssi, uint32_t age)
+                            int16_t rssi, uint32_t age_ms)
 {
     uint8_t payload[7 + UKHAS_UPLOAD_DATA_MAX];
     payload[0] = len;
     ukhas_link_put_u16(&payload[1], (uint16_t)rssi);
-    ukhas_link_put_u32(&payload[3], age);
+    ukhas_link_put_u32(&payload[3], age_ms);
     if (len > 0) {
         memcpy(&payload[7], data, len);
     }
@@ -330,9 +339,6 @@ static void handle_frame(const ukhas_link_frame_t *frame)
             }
         }
         state_unlock();
-        if (valid) {
-            palClearPad(GPIOC, GPIOC_LED_868);
-        }
     } else if (frame->type == UKHAS_MSG_ACK) {
         state_lock();
         rx_frames++;
@@ -398,7 +404,7 @@ static THD_FUNCTION(link_thread, arg)
         uint8_t local_upload[UKHAS_UPLOAD_DATA_MAX];
         uint8_t local_upload_len = 0;
         int16_t local_upload_rssi = 0;
-        uint32_t local_upload_age = 0;
+        uint32_t local_upload_age_ms = 0;
         bool do_ping_now = false;
         bool do_config_wifi = false;
         bool do_config_mqtt = false;
@@ -461,18 +467,23 @@ static THD_FUNCTION(link_thread, arg)
                     pending_kind = PENDING_MQTT_SET;
                     do_config_mqtt = true;
                 }
-            } else if (upload_requested) {
-                upload_requested = false;
+            } else if (upload_count > 0) {
+                upload_item_t *item = &upload_queue[upload_head];
                 uint8_t seq = next_sequence();
                 pending_kind = PENDING_UPLOAD;
                 pending_seq = seq;
                 pending_since = now;
                 pending_retries = 0;
                 up_seq = seq;
-                local_upload_len = upload_data_len;
-                memcpy(local_upload, upload_data, upload_data_len);
-                local_upload_rssi = upload_rssi;
-                local_upload_age = upload_age;
+                local_upload_len = item->len;
+                if (item->len > 0) {
+                    memcpy(local_upload, item->data, item->len);
+                }
+                local_upload_rssi = item->rssi;
+                local_upload_age_ms = item->age_ms +
+                    (uint32_t)ST2MS(chVTTimeElapsedSinceX(item->queued_at));
+                upload_head = (uint8_t)((upload_head + 1u) % UPLOAD_QUEUE_LEN);
+                upload_count--;
                 uploads_sent++;
             } else if ((do_ping_now ||
                         chVTTimeElapsedSinceX(last_ping_time) >=
@@ -509,7 +520,7 @@ static THD_FUNCTION(link_thread, arg)
             send_config_mqtt(cfg_seq);
         } else if (up_seq != 0 && pending_kind == PENDING_UPLOAD) {
             send_upload_now(up_seq, local_upload, local_upload_len,
-                            local_upload_rssi, local_upload_age);
+                            local_upload_rssi, local_upload_age_ms);
         } else if (do_ping_now && up_seq != 0) {
             send_frame(UKHAS_MSG_PING, up_seq, 0, ping_payload, sizeof(ping_payload));
         }
@@ -551,17 +562,28 @@ void link_notify_config_changed(void)
     state_unlock();
 }
 
-bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi, uint32_t age)
+bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi,
+                         uint32_t age_ms)
 {
-    if (len > UKHAS_UPLOAD_DATA_MAX) {
+    if (len > UKHAS_UPLOAD_DATA_MAX || (len > 0 && data == NULL)) {
         return false;
     }
     state_lock();
-    memcpy(upload_data, data, len);
-    upload_data_len = len;
-    upload_rssi = rssi;
-    upload_age = age;
-    upload_requested = true;
+    if (upload_count >= UPLOAD_QUEUE_LEN) {
+        uploads_dropped++;
+        state_unlock();
+        return false;
+    }
+    upload_item_t *item = &upload_queue[upload_tail];
+    if (len > 0) {
+        memcpy(item->data, data, len);
+    }
+    item->len = len;
+    item->rssi = rssi;
+    item->age_ms = age_ms;
+    item->queued_at = chVTGetSystemTime();
+    upload_tail = (uint8_t)((upload_tail + 1u) % UPLOAD_QUEUE_LEN);
+    upload_count++;
     state_unlock();
     return true;
 }
@@ -591,6 +613,8 @@ void link_get_status(link_status_t *out)
     out->uploads_ok = uploads_ok;
     out->uploads_failed = uploads_failed;
     out->upload_timeouts = upload_timeouts;
+    out->uploads_queued = upload_count;
+    out->uploads_dropped = uploads_dropped;
     out->last_pong_seq = last_pong_seq;
     out->last_pong_len = last_pong_len;
     out->last_upload_status = last_upload_status;

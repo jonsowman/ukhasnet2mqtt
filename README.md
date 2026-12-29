@@ -242,8 +242,10 @@ cfg origin MYGATEWAY
 cfg show
 ```
 
-`esp status` includes `uploads_sent`, `uploads_ok`, `uploads_failed`, `upload_timeouts`, and
-`last_upload_status` (`0` means the MQTT broker PUBACK was received).
+`esp status` includes `uploads_sent`, `uploads_ok`, `uploads_failed`, `upload_timeouts`,
+`uploads_queued`, `uploads_dropped`, and `last_upload_status` (`0` means the MQTT broker PUBACK
+was received). `rfm status` also reports `rx_packets`, `rx_crc_errors`, `rx_length_errors`,
+`last_len`, and `last_rssi`.
 
 The green Wi-Fi LED on `PC15` is lit while Wi-Fi is associated and has an IP address
 (`wifi=3` in `esp status`), and off otherwise.
@@ -257,23 +259,28 @@ The RFM69HW is configured at boot as a **receive-only** UKHASnet radio:
 - Variable-length packets, CRC enabled, address filtering off
 - Continuous RX mode; PA outputs disabled and no TX mode is implemented
 
-SPI1 (`PB3` SCK, `PB4` MISO, `PB5` MOSI), `PB9` NSS and `PA15` reset are used. Packet
-polling/FIFO readout and forwarding to the MQTT upload path are the next bring-up step.
+SPI1 (`PB3` SCK, `PB4` MISO, `PB5` MOSI), `PB9` NSS and `PA15` reset are used. The
+STM32 polls the radio for received packets, reads the FIFO and RSSI, flashes the 868 LED,
+queues uploads, and forwards raw packets to the ESP for UKHASnet parsing and MQTT publishing.
 
 ## Current status and limitations
 
 - ESP8266 Wi-Fi/MQTT firmware builds and runs; MQTT client uses MQTT 3.1.1 with QoS 1 and
   completion on PUBACK, ready for an MQTT backend that replaces the retired `ukhas.net` API.
-- The v1 MQTT packet representation and JSON Schema are designed (see above); the firmware
-  encoder/parser and topic migration to `ukhasnet/v1/rx/...` are not implemented yet.
+- The v1 MQTT packet representation and JSON Schema are implemented in firmware: the ESP
+  parses UKHASnet packets, timestamps them via SNTP, publishes valid and invalid packets to
+  `ukhasnet/v1/rx/...`, and the STM32 RFM69 receive thread forwards received packets.
+- Received_at timestamps require the ESP to reach `pool.ntp.org` (SNTP); early packets before
+  time sync are reported as not ready.
 - STM32 firmware builds, flashes, resets the ESP, exchanges config and link frames, persists
   settings to flash, and exposes the USB shell.
 - Link/config/persistence paths are verified on hardware. End-to-end MQTT delivery requires a
   real Wi-Fi AP and broker; enter credentials with `cfg` and use `esp pub` to test.
 - TLS is intentionally unsupported.
-- The RFM69HW SPI driver, receive-only UKHASnet configuration, and shell diagnostics are
-  implemented and verified on hardware (RegVersion `0x24`, RX opmode, config readback).
-- RFM69 packet polling/FIFO readout and the real RF→MQTT upload pipeline are not implemented
-  yet; legacy firmware notes for the hardware are documented in
+- The RFM69HW SPI driver, receive-only UKHASnet configuration, RX polling, and shell
+  diagnostics are implemented; SPI identity/config is verified on hardware (RegVersion
+  `0x24`, RX opmode, config readback). Over-the-air reception still needs a matching 869.5 MHz
+  transmitter for validation.
+- Legacy firmware notes for the hardware are documented in
   [`docs/hardware.md`](docs/hardware.md).
 - ChibiOS is pinned to 3.0.5 for compatibility with the dongle board configuration.

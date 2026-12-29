@@ -65,6 +65,11 @@ static uint8_t version;
 static uint32_t init_count;
 static uint32_t init_failures;
 static uint32_t resets;
+static uint32_t rx_packets;
+static uint32_t rx_crc_errors;
+static uint32_t rx_length_errors;
+static uint8_t last_packet_len;
+static int16_t last_rssi_dbm;
 
 static void rfm_lock(void)
 {
@@ -130,6 +135,38 @@ void rfm69_write_reg(uint8_t reg, uint8_t val)
     rfm_unlock();
 }
 
+static void rfm_read_burst_unlocked(uint8_t reg, uint8_t *out, uint8_t len)
+{
+    if (len == 0) {
+        return;
+    }
+    uint8_t cmd = (uint8_t)(reg & 0x7Fu);
+    spiSelect(&SPID1);
+    spiSend(&SPID1, 1, &cmd);
+    spiReceive(&SPID1, len, out);
+    spiUnselect(&SPID1);
+}
+
+static void rfm_write_burst_unlocked(uint8_t reg, const uint8_t *data,
+                                     uint8_t len)
+{
+    if (len == 0) {
+        return;
+    }
+    uint8_t cmd = (uint8_t)(reg | RFM69_SPI_WRITE_MASK);
+    spiSelect(&SPID1);
+    spiSend(&SPID1, 1, &cmd);
+    spiSend(&SPID1, len, data);
+    spiUnselect(&SPID1);
+}
+
+static void rfm_set_mode_unlocked(uint8_t mode)
+{
+    uint8_t opmode = rfm_read_reg_unlocked(RFM69_REG_OPMODE);
+    rfm_write_reg_unlocked(RFM69_REG_OPMODE,
+                           (uint8_t)((opmode & 0xE3u) | mode));
+}
+
 void rfm69_read_burst(uint8_t reg, uint8_t *out, uint8_t len)
 {
     if (!spi_started || out == NULL || len == 0) {
@@ -139,18 +176,9 @@ void rfm69_read_burst(uint8_t reg, uint8_t *out, uint8_t len)
         len = RFM69_FIFO_SIZE;
     }
 
-    uint8_t tx[RFM_MAX_SPI_BURST];
-    uint8_t rx[RFM_MAX_SPI_BURST];
-    memset(tx, 0, sizeof(tx));
-    tx[0] = (uint8_t)(reg & 0x7Fu);
-
     rfm_lock();
-    spiSelect(&SPID1);
-    spiExchange(&SPID1, (size_t)len + 1u, tx, rx);
-    spiUnselect(&SPID1);
+    rfm_read_burst_unlocked(reg, out, len);
     rfm_unlock();
-
-    memcpy(out, &rx[1], len);
 }
 
 void rfm69_write_burst(uint8_t reg, const uint8_t *data, uint8_t len)
@@ -162,19 +190,12 @@ void rfm69_write_burst(uint8_t reg, const uint8_t *data, uint8_t len)
         len = RFM69_FIFO_SIZE;
     }
 
-    uint8_t tx[RFM_MAX_SPI_BURST];
-    uint8_t rx[RFM_MAX_SPI_BURST];
-    tx[0] = (uint8_t)(reg | RFM69_SPI_WRITE_MASK);
-    memcpy(&tx[1], data, len);
-
     rfm_lock();
-    spiSelect(&SPID1);
-    spiExchange(&SPID1, (size_t)len + 1u, tx, rx);
-    spiUnselect(&SPID1);
+    rfm_write_burst_unlocked(reg, data, len);
     rfm_unlock();
 }
 
-void rfm69_reset(void)
+static void rfm_hw_reset(void)
 {
     palSetPad(GPIOA, GPIOA_RFM_RST);
     chThdSleepMilliseconds(1);
@@ -183,23 +204,26 @@ void rfm69_reset(void)
     resets++;
 }
 
+void rfm69_reset(void)
+{
+    rfm_lock();
+    rfm_spi_start();
+    rfm_hw_reset();
+    rfm_unlock();
+}
+
 bool rfm69_init(void)
 {
     rfm_lock();
     rfm_spi_start();
-    rfm_unlock();
+    rfm_hw_reset();
 
-    rfm69_reset();
-
-    rfm_lock();
     for (size_t i = 0; i < sizeof(rfm_config) / sizeof(rfm_config[0]); i++) {
         rfm_write_reg_unlocked(rfm_config[i].reg, rfm_config[i].val);
     }
 
     /* Re-assert RX mode after writing the configuration table. */
-    uint8_t opmode = rfm_read_reg_unlocked(RFM69_REG_OPMODE);
-    rfm_write_reg_unlocked(RFM69_REG_OPMODE,
-                           (uint8_t)((opmode & 0xE3u) | RFM69_MODE_RX));
+    rfm_set_mode_unlocked(RFM69_MODE_RX);
     uint8_t ver = rfm_read_reg_unlocked(RFM69_REG_VERSION);
     rfm_unlock();
 
@@ -211,6 +235,45 @@ bool rfm69_init(void)
         init_failures++;
     }
     return present;
+}
+
+bool rfm69_poll_packet(rfm69_packet_t *out)
+{
+    if (out == NULL || !spi_started) {
+        return false;
+    }
+
+    rfm_lock();
+    uint8_t flags2 = rfm_read_reg_unlocked(RFM69_REG_IRQ_FLAGS2);
+    if (!(flags2 & RFM69_IRQFLAGS2_PAYLOADREADY)) {
+        rfm_unlock();
+        return false;
+    }
+
+    uint8_t len = rfm_read_reg_unlocked(RFM69_REG_FIFO);
+    bool crc_ok = (flags2 & RFM69_IRQFLAGS2_CRCOK) != 0;
+    if (len > RFM69_FIFO_SIZE) {
+        len = RFM69_FIFO_SIZE;
+        rx_length_errors++;
+    }
+    rfm_read_burst_unlocked(RFM69_REG_FIFO, out->data, len);
+    uint8_t rssi_raw = rfm_read_reg_unlocked(RFM69_REG_RSSI_VALUE);
+
+    /* Clear the receive FIFO by cycling through standby and back to RX. */
+    rfm_set_mode_unlocked(RFM69_MODE_STANDBY);
+    rfm_set_mode_unlocked(RFM69_MODE_RX);
+    rx_packets++;
+    if (!crc_ok) {
+        rx_crc_errors++;
+    }
+    last_packet_len = len;
+    last_rssi_dbm = -(int16_t)(rssi_raw / 2u);
+    rfm_unlock();
+
+    out->len = len;
+    out->rssi_dbm = last_rssi_dbm;
+    out->crc_ok = crc_ok;
+    return true;
 }
 
 bool rfm69_present(void)
@@ -233,6 +296,11 @@ void rfm69_get_status(rfm69_status_t *out)
     out->init_count = init_count;
     out->init_failures = init_failures;
     out->resets = resets;
+    out->rx_packets = rx_packets;
+    out->rx_crc_errors = rx_crc_errors;
+    out->rx_length_errors = rx_length_errors;
+    out->last_packet_len = last_packet_len;
+    out->last_rssi_dbm = last_rssi_dbm;
 
     if (!spi_started) {
         return;

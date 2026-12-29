@@ -8,10 +8,10 @@ typedef enum {
 
 #define DEFAULT_SECURITY        NO_TLS
 
-#define MQTT_BUF_SIZE           1024
+#define MQTT_BUF_SIZE           2048
 #define MQTT_KEEPALIVE          60
 #define MQTT_RECONNECT_TIMEOUT  5
-#define QUEUE_BUFFER_SIZE       1024
+#define QUEUE_BUFFER_SIZE       2048
 
 /* MQTT 3.1.1 (modern brokers; works with Mosquitto). */
 #define PROTOCOL_NAMEv311
