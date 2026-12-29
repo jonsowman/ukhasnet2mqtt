@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ukhasnet:schema:mqtt-packet:v1",
+  "title": "UKHASnet MQTT packet v1",
+  "description": "MQTT payload schema for a UKHASnet packet received by a gateway dongle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "gateway",
+    "received_at",
+    "rssi_dbm",
+    "age_ms",
+    "packet"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ukhasnet.packet.v1"
+    },
+    "gateway": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "rssi_dbm": {
+      "type": "integer"
+    },
+    "age_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "packet": {
+      "$ref": "#/$defs/packet"
+    }
+  },
+  "$defs": {
+    "raw": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "length": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64
+    },
+    "packet": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/validPacket"
+        },
+        {
+          "$ref": "#/$defs/invalidPacket"
+        }
+      ]
+    },
+    "validPacket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid",
+        "raw",
+        "length",
+        "ttl",
+        "sequence",
+        "path",
+        "origin",
+        "fields"
+      ],
+      "properties": {
+        "valid": {
+          "const": true
+        },
+        "raw": {
+          "$ref": "#/$defs/raw"
+        },
+        "length": {
+          "$ref": "#/$defs/length"
+        },
+        "ttl": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[a-z]$"
+        },
+        "path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]+$"
+          }
+        },
+        "origin": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "comment": {
+          "type": "string"
+        }
+      }
+    },
+    "invalidPacket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid",
+        "raw",
+        "length",
+        "error"
+      ],
+      "properties": {
+        "valid": {
+          "const": false
+        },
+        "raw": {
+          "$ref": "#/$defs/raw"
+        },
+        "length": {
+          "$ref": "#/$defs/length"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "numberOrNull": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "field": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "values"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "V",
+                "I",
+                "T",
+                "H",
+                "P",
+                "X",
+                "S",
+                "R",
+                "C"
+              ]
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/numberOrNull"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "values"
+          ],
+          "properties": {
+            "code": {
+              "const": "W"
+            },
+            "values": {
+              "type": "array",
+              "maxItems": 2,
+              "items": {
+                "$ref": "#/$defs/numberOrNull"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "values"
+          ],
+          "properties": {
+            "code": {
+              "const": "L"
+            },
+            "values": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "$ref": "#/$defs/numberOrNull"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "values"
+          ],
+          "properties": {
+            "code": {
+              "const": "Z"
+            },
+            "values": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1,
+              "items": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

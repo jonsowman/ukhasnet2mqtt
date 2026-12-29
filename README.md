@@ -56,14 +56,19 @@ Full message definitions, payload layouts, state codes, and protocol rules are i
 [`docs/esp-link-protocol.md`](docs/esp-link-protocol.md). The shared C codec is in
 `common/include/link_protocol.h` and `common/src/link_protocol.c`.
 
-## MQTT publishing
+## MQTT packet representation
+
+The v1 MQTT representation is specified in
+[`docs/mqtt-schema.md`](docs/mqtt-schema.md) with a JSON Schema in
+[`docs/ukhasnet-packet.v1.schema.json`](docs/ukhasnet-packet.v1.schema.json).
 
 - **Client ID:** `ukhas-<12 hex ESP station MAC>`
-- **Topic:** `esp_868/<origin>`
-- **Payload:** JSON
-  ```json
-  {"origin":"<origin>","data":"<data>","rssi":-80,"age":12}
-  ```
+- **Topic:** `ukhasnet/v1/rx/<gateway>/<origin>`
+- **Invalid packets:** `ukhasnet/v1/rx/<gateway>/_invalid`
+- **Gateway identity:** configured `origin` setting (the dongle's publishing identity)
+- **Packet origin:** first node in the radio packet path (`packet.path[0]`)
+- **Payload:** JSON envelope containing the raw packet plus parsed TTL, sequence, path,
+  origin, fields, optional comment, reception timestamp, RSSI, and age
 - **QoS:** 1
 - **Retain:** false
 - **TLS:** not supported (plain MQTT)
@@ -80,6 +85,8 @@ common/
 docs/
   hardware.md                 hardware, pinout, flash maps, legacy firmware notes
   esp-link-protocol.md        detailed STM32 ↔ ESP8266 protocol specification
+  mqtt-schema.md              v1 MQTT topic and JSON payload design
+  ukhasnet-packet.v1.schema.json  JSON Schema for the v1 packet payload
 firmware/
   esp8266/                    ESP8266 NON-OS SDK application (Wi-Fi/MQTT/link)
   stm32/                      STM32F072 ChibiOS application (USB shell/link/config)
@@ -207,7 +214,7 @@ ChibiOS's command line; only the application-specific commands are listed below
 cfg broker <host> <port>     MQTT broker IP/hostname and port (e.g. 1883)
 cfg wifi <ssid> <password>   Wi-Fi station credentials
 cfg auth <user|-> <pass|->   MQTT username/password; `-` means empty/anonymous
-cfg origin <name>            node origin / MQTT topic suffix
+cfg origin <name>            gateway identity / MQTT topic gateway segment
 cfg show                     print current persisted settings
 cfg clear                    reset settings to defaults and save
 
@@ -231,7 +238,7 @@ Configuration example:
 cfg broker 192.168.1.50 1883
 cfg wifi MyNetwork MyPassword
 cfg auth mqttuser mqttpass
-cfg origin MYNODE
+cfg origin MYGATEWAY
 cfg show
 ```
 
@@ -257,6 +264,8 @@ polling/FIFO readout and forwarding to the MQTT upload path are the next bring-u
 
 - ESP8266 Wi-Fi/MQTT firmware builds and runs; MQTT client uses MQTT 3.1.1 with QoS 1 and
   completion on PUBACK, ready for an MQTT backend that replaces the retired `ukhas.net` API.
+- The v1 MQTT packet representation and JSON Schema are designed (see above); the firmware
+  encoder/parser and topic migration to `ukhasnet/v1/rx/...` are not implemented yet.
 - STM32 firmware builds, flashes, resets the ESP, exchanges config and link frames, persists
   settings to flash, and exposes the USB shell.
 - Link/config/persistence paths are verified on hardware. End-to-end MQTT delivery requires a
