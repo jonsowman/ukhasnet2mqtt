@@ -24,6 +24,12 @@ static bool initialized;
 static bool last_read_ok;
 static int16_t last_temp_c_x100;
 static uint16_t last_humidity_x100;
+static uint16_t last_raw_temp;
+static uint16_t last_raw_humidity;
+static uint8_t last_temp_bytes[3];
+static uint8_t last_humidity_bytes[3];
+static uint8_t last_user_reg;
+static bool last_user_reg_ok;
 static uint32_t reads_ok;
 static uint32_t reads_failed;
 static uint8_t last_error;
@@ -78,7 +84,7 @@ static uint8_t htu_send_cmd_locked(uint8_t cmd)
 }
 
 static uint8_t htu_measure_locked(uint8_t cmd, uint32_t wait_ms,
-                                  uint16_t *raw_out)
+                                  uint16_t *raw_out, uint8_t bytes_out[3])
 {
     uint8_t err = htu_send_cmd_locked(cmd);
     if (err != HTU21_OK) {
@@ -95,12 +101,61 @@ static uint8_t htu_measure_locked(uint8_t cmd, uint32_t wait_ms,
         htu_recover_locked();
         return err;
     }
+    for (uint8_t i = 0; i < 3; i++) {
+        bytes_out[i] = buf[i];
+    }
     if (htu_crc8(buf, 2) != buf[2]) {
         return HTU21_ERR_CRC;
     }
 
     *raw_out = (uint16_t)((((uint16_t)buf[0] << 8) | buf[1]) & 0xFFFCu);
     return HTU21_OK;
+}
+
+static void htu_read_user_reg_locked(void)
+{
+    uint8_t cmd = 0xE7u;
+    uint8_t reg = 0;
+    msg_t res = i2cMasterTransmitTimeout(&I2CD2, HTU21_ADDR, &cmd, 1,
+                                         &reg, 1, MS2ST(100));
+    if (res == MSG_OK) {
+        last_user_reg = reg;
+        last_user_reg_ok = true;
+    } else {
+        last_user_reg_ok = false;
+    }
+}
+
+bool htu21_set_heater(bool on)
+{
+    htu_lock();
+    if (!i2c_ready) {
+        htu_unlock();
+        return false;
+    }
+    if (!last_user_reg_ok) {
+        htu_read_user_reg_locked();
+    }
+    if (!last_user_reg_ok) {
+        htu_unlock();
+        return false;
+    }
+    uint8_t reg = (uint8_t)(last_user_reg & ~0x04u);
+    if (on) {
+        reg |= 0x04u;
+    }
+    uint8_t tx[2] = {0xE6u, reg};
+    msg_t res = i2cMasterTransmitTimeout(&I2CD2, HTU21_ADDR, tx, 2,
+                                         NULL, 0, MS2ST(100));
+    if (res != MSG_OK) {
+        htu_recover_locked();
+        htu_unlock();
+        return false;
+    }
+    last_user_reg = reg;
+    last_user_reg_ok = true;
+    htu_unlock();
+    return true;
 }
 
 void htu21_init(void)
@@ -116,7 +171,9 @@ void htu21_init(void)
     if (err == HTU21_OK) {
         present = true;
         chThdSleepMilliseconds(50);
+        htu_read_user_reg_locked();
     } else {
+        last_user_reg_ok = false;
         present = false;
         last_error = err;
     }
@@ -135,10 +192,14 @@ bool htu21_read(int16_t *temp_c_x100, uint16_t *humidity_x100)
     }
 
     uint16_t raw_temp = 0;
-    uint8_t err = htu_measure_locked(HTU21_CMD_TEMP, 55, &raw_temp);
+    uint8_t temp_bytes[3] = {0, 0, 0};
+    uint8_t err = htu_measure_locked(HTU21_CMD_TEMP, 55, &raw_temp,
+                                     temp_bytes);
     if (err == HTU21_OK) {
         uint16_t raw_rh = 0;
-        err = htu_measure_locked(HTU21_CMD_HUMIDITY, 20, &raw_rh);
+        uint8_t hum_bytes[3] = {0, 0, 0};
+        err = htu_measure_locked(HTU21_CMD_HUMIDITY, 20, &raw_rh,
+                                 hum_bytes);
         if (err == HTU21_OK) {
             int32_t temp_term =
                 ((int32_t)raw_temp * 17572 + 32768) / 65536;
@@ -154,6 +215,10 @@ bool htu21_read(int16_t *temp_c_x100, uint16_t *humidity_x100)
 
             last_temp_c_x100 = (int16_t)temp;
             last_humidity_x100 = (uint16_t)rh;
+            last_raw_temp = raw_temp;
+            last_raw_humidity = raw_rh;
+            memcpy(last_temp_bytes, temp_bytes, 3);
+            memcpy(last_humidity_bytes, hum_bytes, 3);
             last_read_ok = true;
             present = true;
             last_error = HTU21_OK;
@@ -185,6 +250,12 @@ void htu21_get_status(htu21_status_t *out)
     out->last_read_ok = last_read_ok;
     out->temp_c_x100 = last_temp_c_x100;
     out->humidity_x100 = last_humidity_x100;
+    out->raw_temp = last_raw_temp;
+    out->raw_humidity = last_raw_humidity;
+    memcpy(out->temp_bytes, last_temp_bytes, 3);
+    memcpy(out->humidity_bytes, last_humidity_bytes, 3);
+    out->user_reg = last_user_reg;
+    out->user_reg_ok = last_user_reg_ok;
     out->reads_ok = reads_ok;
     out->reads_failed = reads_failed;
     out->last_error = last_error;

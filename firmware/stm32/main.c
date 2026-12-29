@@ -305,8 +305,17 @@ static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
         chprintf(chp, " rh=");
         print_humidity(chp, hs.humidity_x100);
         chprintf(chp,
-                 " reads=%lu errors=%lu last_error=%u seq=%c packets=%lu "
+                 " raw_t=0x%04x raw_h=0x%04x tb=%02x,%02x,%02x "
+                 "hb=%02x,%02x,%02x reg_ok=%u reg=0x%02x reads=%lu "
+                 "errors=%lu last_error=%u seq=%c packets=%lu "
                  "send_failed=%lu interval=%lu\r\n",
+                 hs.raw_temp,
+                 hs.raw_humidity,
+                 hs.temp_bytes[0], hs.temp_bytes[1], hs.temp_bytes[2],
+                 hs.humidity_bytes[0], hs.humidity_bytes[1],
+                 hs.humidity_bytes[2],
+                 hs.user_reg_ok ? 1u : 0u,
+                 hs.user_reg,
                  (unsigned long)hs.reads_ok,
                  (unsigned long)hs.reads_failed,
                  hs.last_error,
@@ -354,7 +363,29 @@ static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
         return;
     }
 
-    chprintf(chp, "Usage: htu [status|read|send|init]\r\n");
+    if (argc == 2 && strcmp(argv[0], "heater") == 0) {
+        bool on;
+        if (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "1") == 0) {
+            on = true;
+        } else if (strcmp(argv[1], "off") == 0 ||
+                   strcmp(argv[1], "0") == 0) {
+            on = false;
+        } else {
+            chprintf(chp, "Usage: htu heater <on|off>\r\n");
+            return;
+        }
+        if (!htu21_set_heater(on)) {
+            chprintf(chp, "htu heater FAILED\r\n");
+            return;
+        }
+        htu21_status_t hs;
+        htu21_get_status(&hs);
+        chprintf(chp, "htu heater %s, reg=0x%02x\r\n",
+                 on ? "on" : "off", hs.user_reg);
+        return;
+    }
+
+    chprintf(chp, "Usage: htu [status|read|send|init|heater <on|off>]\r\n");
 }
 
 static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
