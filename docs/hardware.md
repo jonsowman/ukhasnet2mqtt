@@ -1,7 +1,8 @@
 # Hardware and Pinout
 
-Reverse-engineered hardware notes for the UKHASnet WiFi gateway dongle, documented from the
-original STM32 firmware dump and bench verification.
+Reverse-engineered hardware notes for legacy UKHASnet WiFi gateway dongles, documented from
+the existing STM32 firmware dump and bench verification. These notes support reviving the
+hardware with the ukhasnet2mqtt MQTT bridge firmware.
 
 ## Hardware summary
 
@@ -31,7 +32,7 @@ The ESP8266 is connected to **USART1**, plus four GPIO control/boot-strap lines.
 | **PC15** | GPIO output | LED_WIFI | green Wi-Fi status LED (on when Wi-Fi has an IP address) |
 
 - **USART1 settings:** 115200 baud, 8 data bits, no parity, 1 stop bit (no hardware flow control).
-- **Reset sequence in original firmware:** drive `PF0` and `PF1` low, drive `PA0` high for normal
+- **Reset sequence in legacy firmware:** drive `PF0` and `PF1` low, drive `PA0` high for normal
   boot (or low for bootloader), wait briefly, then drive `PF0` high followed by `PF1` high.
 - **Bootloader passthrough:** the STM32 shell command `esp pt boot` asserts reset, holds `PA0`
   low, then bridges its USB VCP directly to USART1 for `esptool`.
@@ -47,14 +48,14 @@ The ESP8266 is connected to **USART1**, plus four GPIO control/boot-strap lines.
   - Device: `0x4013` (GD25Q40C class)
   - **Flash size: 512 KiB (4 Mbit)**
 
-> Note: the stock AT firmware has been replaced by the project's custom Non-OS SDK firmware.
-> Official ESP-AT 2.2.x ESP8266 binaries target larger-flash modules and are not suitable for
-> this 512 KiB part without checking size/build.
+> Note: for ukhasnet2mqtt the stock AT firmware is replaced by the project's custom Non-OS SDK
+> firmware. Official ESP-AT 2.2.x ESP8266 binaries target larger-flash modules and are not
+> suitable for this 512 KiB part without checking size/build.
 
 ## RFM69HW interface (SPI1, not UART)
 
 The RFM69 is wired to **SPI1** and uses a dedicated reset line. There is no DIO/interrupt line
-used by the original firmware; it polls the RFM69 registers over SPI.
+used by the legacy firmware; it polls the RFM69 registers over SPI.
 
 | STM32 pin | Mode | RFM69 signal | Notes |
 |---|---|---|---|
@@ -65,7 +66,7 @@ used by the original firmware; it polls the RFM69 registers over SPI.
 | **PA15** | GPIO output, init low | RESET | active-high reset pulse, idle low |
 
 - `PA15` is **RFM_RST**, not a JTAG reset; SWD uses only `PA13/PA14`.
-- RFM69 reset in original firmware: drive `PA15` high for ~1 ms, then low, then wait ~100 ms
+- RFM69 reset in legacy firmware: drive `PA15` high for ~1 ms, then low, then wait ~100 ms
   before register configuration.
 
 ## USB, debug, LEDs, and optional sensor
@@ -83,7 +84,7 @@ PC14/PC15 are used as GPIO LED outputs; the LSE crystal is not fitted.
 
 ## Unused / reserved pins
 
-- **PB13 / PB14 / PB15:** configured as SPI2 AF0 in the original firmware, but SPI2 is not used
+- **PB13 / PB14 / PB15:** configured as SPI2 AF0 in the legacy firmware, but SPI2 is not used
   by the application.
 - **PA2–PA10:** inputs with pull-ups, not assigned in application code.
 - **PB0–PB2, PB8, PB12:** pulled-up inputs, not assigned.
@@ -114,10 +115,10 @@ optional MQTT username/password, and node origin/topic suffix.
 | `0x7C000` | PHY/init data (`esp_init_data_default_v08.bin`) |
 | `0x7D000`–`0x7FFFF` | SDK system parameter area (`blank.bin` at `0x7E000`) |
 
-## Original firmware behavior (for reference)
+## Legacy firmware behavior (for reference)
 
-- The original STM32 application used ChibiOS/RT and a USB CDC shell (`ChibiOS/RT Shell`).
-- Application modules found in the original image:
+- The legacy STM32 application used ChibiOS/RT and a USB CDC shell (`ChibiOS/RT Shell`).
+- Application modules found in the legacy image:
   - `ESP` thread driving USART1 with legacy AT commands (`AT`, `AT+RST`, `AT+GMR`,
     `AT+CWMODE=1`, `AT+CWJAP`, `AT+CIFSR`, `AT+CIPSTATUS`, `AT+CIPSTART`, `AT+CIPSEND`).
   - `RFM` thread driving SPI1 and polling the RFM69.

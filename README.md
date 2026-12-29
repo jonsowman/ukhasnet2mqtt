@@ -1,8 +1,14 @@
-# UKHASnet WiFi Dongle Firmware
+# ukhasnet2mqtt
 
-Replacement firmware for the UKHASnet WiFi gateway dongle: an STM32F072-based board with an
-ESP8266 Wi-Fi module, an RFM69HW 869.5 MHz radio, and a native USB CDC shell. The original
-`ukhas.net` HTTP upload path is replaced by **MQTT** publishing.
+MQTT bridge for reviving legacy UKHASnet WiFi gateway dongles. The `ukhas.net` backend is no
+longer maintained or available, so this project gives existing dongle hardware a new lease of
+life: it receives 869.5 MHz UKHASnet radio packets from the onboard RFM69HW and publishes them
+to an **MQTT broker** over Wi-Fi.
+
+The dongle is an STM32F072 board with an ESP8266 Wi-Fi module, an RFM69HW 869.5 MHz radio, an
+optional HTU21D sensor, and a native USB CDC port. This project provides an MQTT-oriented
+firmware stack and USB configuration shell for that hardware, moving uploads away from the
+retired `ukhas.net` HTTP service to a self-hosted or public MQTT broker.
 
 ## Architecture
 
@@ -18,11 +24,11 @@ ESP8266 Wi-Fi module, an RFM69HW 869.5 MHz radio, and a native USB CDC shell. Th
 
 - **STM32F072:** application controller, USB CDC shell, persistent configuration, framing,
   link state machine, and a receive-only RFM69HW SPI driver/configuration. Future work:
-  RFM69 packet receive pipeline.
+  RFM69 packet receive pipeline into the MQTT upload path.
 - **ESP8266:** network coprocessor for Wi-Fi, MQTT connection/reconnect, QoS 1 publish, and
-  JSON payload construction. TLS is not supported.
-- **USB shell:** `cfg` commands configure Wi-Fi/MQTT settings; `esp` commands inspect/reset the
-  link and trigger test publishes.
+  JSON payload construction. It uses plain MQTT (no TLS), suitable for a local broker.
+- **USB shell:** `cfg` commands configure Wi-Fi and MQTT settings; `esp` commands inspect/reset
+  the link and trigger test publishes; `rfm` commands diagnose the radio.
 
 Hardware details, complete pinout, flash maps, and reverse-engineering notes are in
 [`docs/hardware.md`](docs/hardware.md).
@@ -72,7 +78,7 @@ common/
   include/link_protocol.h     shared framing/message definitions
   src/link_protocol.c         shared COBS/CRC/frame codec
 docs/
-  hardware.md                 hardware, pinout, flash maps, original firmware notes
+  hardware.md                 hardware, pinout, flash maps, legacy firmware notes
   esp-link-protocol.md        detailed STM32 ↔ ESP8266 protocol specification
 firmware/
   esp8266/                    ESP8266 NON-OS SDK application (Wi-Fi/MQTT/link)
@@ -105,7 +111,7 @@ tools/
 
 ```bash
 git clone --recursive <repo-url>
-cd ukhasnet-wifi-dongle
+cd ukhasnet2mqtt
 git submodule update --init --recursive
 
 ./tools/install_toolchain.sh
@@ -144,9 +150,8 @@ python tools/esp_flash.py flash        # write the ESP image
 ```
 
 `tools/esp_flash.py` finds the STM32 USB CDC port (`0483:5740`), enters `esp pt boot`, connects
-to the ESP ROM loader with a sync workaround for the legacy passthrough, writes the image, and
-resets the STM32 through the Black Magic Probe. Use `--no-reset` if no probe is attached and
-reset the STM32 by power cycling.
+to the ESP ROM loader, writes the image, and resets the STM32 through the Black Magic Probe.
+Use `--no-reset` if no probe is attached and reset the STM32 by power cycling.
 
 ### 2. STM32 firmware
 
@@ -251,7 +256,7 @@ polling/FIFO readout and forwarding to the MQTT upload path are the next bring-u
 ## Current status and limitations
 
 - ESP8266 Wi-Fi/MQTT firmware builds and runs; MQTT client uses MQTT 3.1.1 with QoS 1 and
-  completion on PUBACK.
+  completion on PUBACK, ready for an MQTT backend that replaces the retired `ukhas.net` API.
 - STM32 firmware builds, flashes, resets the ESP, exchanges config and link frames, persists
   settings to flash, and exposes the USB shell.
 - Link/config/persistence paths are verified on hardware. End-to-end MQTT delivery requires a
@@ -260,5 +265,6 @@ polling/FIFO readout and forwarding to the MQTT upload path are the next bring-u
 - The RFM69HW SPI driver, receive-only UKHASnet configuration, and shell diagnostics are
   implemented and verified on hardware (RegVersion `0x24`, RX opmode, config readback).
 - RFM69 packet polling/FIFO readout and the real RF→MQTT upload pipeline are not implemented
-  yet; the original firmware reference is documented in [`docs/hardware.md`](docs/hardware.md).
-- ChibiOS is pinned to 3.0.5 for compatibility with the original board configuration.
+  yet; legacy firmware notes for the hardware are documented in
+  [`docs/hardware.md`](docs/hardware.md).
+- ChibiOS is pinned to 3.0.5 for compatibility with the dongle board configuration.
