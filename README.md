@@ -84,6 +84,7 @@ Legacy single-slot configuration at `0x0801F800` is migrated automatically on fi
 ## Repository layout
 
 ```text
+Makefile                      top-level build/flash helper targets
 common/
   include/link_protocol.h     shared framing/message definitions
   src/link_protocol.c         shared COBS/CRC/frame codec
@@ -143,6 +144,20 @@ git). The ESP SDK is pinned to `ESP8266_NONOS_SDK` v2.2.1 because v3.0.x rejects
 non-FOTA flash map.
 
 ## Build and flash
+
+A top-level `Makefile` wraps both firmware targets:
+
+```bash
+make            # build ESP8266 and STM32 firmware
+make esp        # ESP8266 only
+make stm32      # STM32 only (includes .dfu)
+make clean
+make flash-esp
+make flash-stm32
+make flash-dfu
+make link-test
+make help
+```
 
 ### 1. ESP8266 firmware
 
@@ -266,6 +281,11 @@ ChibiOS's command line; only the application-specific commands are listed below
 
 ### Serial command list
 
+All mutating `cfg` commands (including `cfg clear`) ask for an explicit `[y/N]` confirmation
+before saving/changing settings. Only the affected section is sent to the ESP: changing NTP,
+broker/auth/origin, or sensor settings does not restart Wi-Fi; changing Wi-Fi sends only the
+Wi-Fi config.
+
 ```text
 status                       combined summary of link, RFM, HTU, sensor, uptime and heap
 reboot                       reboot the STM32 application
@@ -323,13 +343,26 @@ reports `rx_packets`, `rx_crc_errors`, `rx_length_errors`, `rx_fifo_overruns`,
 
 ### Status LEDs and watchdogs
 
-- **PC15 green LED:** blinks while Wi-Fi is connecting, solid when it has an IP address,
-  off otherwise.
-- **PC13 aux LED:** fast blink when MQTT is disconnected, slow blink when connected but time
-  is not synced, double-blink when the HTU21D reports a diagnostic fault, solid when healthy.
-- **ESP watchdog:** repeated serial PING/upload timeouts reset the ESP automatically
+Main loop ticks every 100 ms; LED timings below are derived from those ticks.
+
+| LED | Pin | Pattern | Meaning |
+|---|---|---|---|
+| Wi-Fi (green) | `PC15` | solid on | Wi-Fi associated and has an IP address (`wifi=3`) |
+| Wi-Fi (green) | `PC15` | 300 ms on / 300 ms off | Wi-Fi connecting (`wifi=1`) |
+| Wi-Fi (green) | `PC15` | off | idle/disconnected (`wifi=0` or `4`) |
+| Aux | `PC13` | 300 ms on / 300 ms off | ESP not ready or MQTT disconnected |
+| Aux | `PC13` | 1 s on / 1 s off | MQTT connected but SNTP time not synced |
+| Aux | `PC13` | double-blink: 100 ms on, 100 ms off, 100 ms on, then 1.9 s off | MQTT/time OK, HTU21D diagnostic fault |
+| Aux | `PC13` | solid on | all healthy |
+| 868 MHz activity | `PC14` | on for 500 ms per received RF packet | RFM69 packet received |
+
+Aux LED priority: `MQTT disconnected` → `time not synced` → `sensor fault` → `healthy`.
+
+Watchdogs and recovery:
+
+- **ESP watchdog:** 10 consecutive serial PING/upload timeouts reset the ESP automatically
   (`esp_watchdog_resets`).
-- **STM32 IWDG:** about 4 s watchdog fed by the main status/LED loop.
+- **STM32 IWDG:** about 4 s hardware watchdog fed by the main status/LED loop.
 - **RFM69 health check:** every 5 s verifies version and RX mode and reinitialises the radio
   if needed (`rx_recoveries`).
 
@@ -388,6 +421,78 @@ Note: on the current test board the HTU21D humidity channel reports diagnostic s
 (short-circuit; raw `0xFFFF`), so the sensor itself is faulty/needs replacement. The I2C
 driver, CRC, temperature conversion and heater path are verified working, and no invalid T/H
 packet is published while the fault is present.
+
+## Troubleshooting
+
+### No USB serial port appears
+
+- Check `lsusb` for `0483:5740` (normal CDC application) or `0483:df11` (DFU bootloader).
+- Check `/dev/serial/by-id/` and permissions (`dialout` group).
+- If the STM32 is in DFU, exit with
+  `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave`, or power-cycle/reset the board.
+
+### `esp ready=0` / ESP keeps resetting
+
+- Inspect `esp status` and `status`: `ready_events`, `resets`, `config_errors`,
+  `esp_watchdog_resets`, and `timeouts`.
+- Run `esp ping` or `esp reset`; verify the ESP serial link (`PB6`/`PB7`).
+- If the ESP needs reflashing, use `esp pt boot` and `python tools/esp_flash.py flash`.
+- A protocol mismatch (old ESP firmware) causes config NACK/timeout resets; reflash both
+  firmwares from the same build.
+
+### Wi-Fi connects but MQTT stays `mqtt=0/1/3/4`
+
+- Check `cfg show` for broker host/port, auth, and gateway ID.
+- Check `esp status`: `time_sync=1` is required before packets publish.
+- Verify the broker is reachable from the dongle's Wi-Fi network and allows plain MQTT
+  (TLS is not supported).
+- Check `mqtt_reconnects` / `mqtt_disconnects` and the retained status topic
+  `ukhasnet/v1/status/<gateway>`.
+- If the NTP host is unreachable, time sync stays 0 and uploads report
+  `UPLOAD_NOT_READY`; set a reachable server with `cfg ntp <host>`.
+
+### Packets are not heard over the radio
+
+- Run `rfm raw on` and watch USB console. If nothing prints:
+  - verify the transmitter is 869.5 MHz, 2000 bps, 12 kHz deviation, 0x2D 0xAA sync;
+  - check antenna/RF hardware and `rfm status` (`present=1`, `version=0x24`,
+    `opmode=0x10`, RSSI, `rx_packets`, `rx_recoveries`, `rx_fifo_overruns`);
+  - force reinit with `rfm init`; the 5 s health check also reinitialises a bad radio.
+- Use `rfm raw only` to print packets without queueing MQTT uploads.
+
+### Radio packets are heard but not published / `_invalid`
+
+- `rfm raw` prints the exact payload and CRC flag. `crc=0` indicates a radio/CRC issue.
+- Packets parsed as invalid appear under `ukhasnet/v1/rx/<gateway>/_invalid` with `packet.raw`
+  and `packet.error`; check grammar details in `docs/mqtt-schema.md`.
+- Check `uploads_sent/ok/failed/timeouts/queued/dropped/retried` in `esp status` and `status`.
+- Queue-full drops show `uploads_dropped`; broker outages trigger one retry then failure.
+
+### Gateway own telemetry missing
+
+- `cfg show` should show `sensor=on` and the desired interval.
+- `htu status`: if `fault=1`, check `last_error`:
+  - `diag short-circuit` / `diag open-circuit`: sensor hardware fault; replace sensor.
+  - `crc`/`bus`/`timeout`: wiring or I2C issue; try `htu init` / `htu read`.
+- `htu heater on|off` is the datasheet heater diagnostic: temperature should rise, RH should
+  fall if the sensor is healthy. Turn it back off after testing.
+- `htu send` queues one immediate telemetry packet for testing.
+
+### Configuration not persisting or wrong after reboot
+
+- `cfg show` displays the active settings. All `cfg` changes require `[y/N]` confirmation.
+- Config uses A/B flash slots with CRC and sequence numbers; a failed/power-cut save should
+  leave the previous slot intact.
+- Check `status` / `cfg show`; legacy config at `0x0801F800` migrates automatically on first
+  boot. `cfg clear` resets to defaults (including empty Wi-Fi/broker) after confirmation.
+
+### Device resets or behaves unexpectedly
+
+- `status` reports uptime, ESP resets/watchdog resets, and RFM recoveries.
+- The STM32 IWDG resets after ~4 s if the main loop stops; check power supply and firmware.
+- LED patterns above distinguish Wi-Fi, MQTT, time-sync, and sensor faults.
+- In DFU recovery, hold the **BOOT** button while resetting/powering the board, then flash the
+  `.dfu` artifact over USB.
 
 ## Current status and limitations
 

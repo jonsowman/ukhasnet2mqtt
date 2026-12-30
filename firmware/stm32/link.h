@@ -4,6 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define LINK_CONFIG_WIFI  0x01u
+#define LINK_CONFIG_MQTT  0x02u
+#define LINK_CONFIG_NTP   0x04u
+#define LINK_CONFIG_ALL   (LINK_CONFIG_WIFI | LINK_CONFIG_MQTT | LINK_CONFIG_NTP)
+
 typedef struct {
     bool esp_ready;
     uint8_t protocol_version;
@@ -46,7 +51,7 @@ typedef struct {
 void link_start(void);
 void link_request_ping(void);
 void link_request_reset(void);
-void link_notify_config_changed(void);
+void link_notify_config_changed(uint8_t sections);
 bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi, uint32_t age_ms);
 void link_get_status(link_status_t *out);
 void link_prepare_passthrough(void);

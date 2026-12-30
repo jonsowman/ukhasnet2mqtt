@@ -76,7 +76,9 @@ States:
 After reset/boot the ESP sends `READY` every 500 ms (event, `seq=0`) until it receives
 any valid frame from the STM32. The STM32 then pushes `WIFI_SET`, `MQTT_SET`, and `NTP_SET`
 using stop-and-wait ACKs. Once all are ACKed, normal `PING` traffic starts every 500 ms.
-The STM32 resets the ESP after repeated PING/upload timeouts or config ACK failures.
+Runtime config changes only resend the affected section (Wi-Fi, MQTT, or NTP); sensor
+telemetry settings stay entirely on the STM32. The STM32 resets the ESP after repeated
+PING/upload timeouts or config ACK failures.
 
 ### MQTT transport
 

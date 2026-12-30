@@ -123,6 +123,38 @@ static bool parse_u8_auto(const char *s, uint8_t *out)
     return true;
 }
 
+static bool shell_confirm(BaseSequentialStream *chp, const char *prompt)
+{
+    chprintf(chp, "%s [y/N] ", prompt);
+    bool first = true;
+    bool at_start = true;
+    bool yes = false;
+    while (true) {
+        uint8_t c = 0;
+        size_t n = chnReadTimeout((BaseChannel *)chp, &c, 1, MS2ST(15000));
+        if (n == 0) {
+            chprintf(chp, "\r\ntimeout, cancelled\r\n");
+            return false;
+        }
+        if (c == '\n' && at_start) {
+            continue; /* Ignore LF left over from a CRLF line ending. */
+        }
+        at_start = false;
+        if (c == '\r' || c == '\n') {
+            chprintf(chp, "\r\n");
+            return yes;
+        }
+        if (c == 8 || c == 127 || c < 0x20) {
+            continue;
+        }
+        chprintf(chp, "%c", c);
+        if (first) {
+            yes = (c == 'y' || c == 'Y');
+            first = false;
+        }
+    }
+}
+
 static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
 {
     const ukhas_config_t *cfg = config_get();
@@ -145,22 +177,33 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
 
     if (argc == 3 && strcmp(argv[0], "broker") == 0) {
         uint16_t port;
-        if (!parse_u16(argv[2], &port) ||
-            !config_set_broker(argv[1], port)) {
+        if (!parse_u16(argv[2], &port)) {
             chprintf(chp, "error: invalid broker host/port\r\n");
             return;
         }
-        link_notify_config_changed();
+        if (!shell_confirm(chp, "apply broker config?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
+        if (!config_set_broker(argv[1], port)) {
+            chprintf(chp, "error: invalid broker host/port\r\n");
+            return;
+        }
+        link_notify_config_changed(LINK_CONFIG_MQTT);
         chprintf(chp, "broker saved\r\n");
         return;
     }
 
     if (argc == 3 && strcmp(argv[0], "wifi") == 0) {
+        if (!shell_confirm(chp, "apply wifi config?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
         if (!config_set_wifi(argv[1], argv[2])) {
             chprintf(chp, "error: invalid wifi ssid/password\r\n");
             return;
         }
-        link_notify_config_changed();
+        link_notify_config_changed(LINK_CONFIG_WIFI);
         chprintf(chp, "wifi saved\r\n");
         return;
     }
@@ -168,31 +211,43 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
     if (argc == 3 && strcmp(argv[0], "auth") == 0) {
         const char *user = strcmp(argv[1], "-") == 0 ? "" : argv[1];
         const char *pass = strcmp(argv[2], "-") == 0 ? "" : argv[2];
+        if (!shell_confirm(chp, "apply MQTT auth config?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
         if (!config_set_auth(user, pass)) {
             chprintf(chp, "error: invalid mqtt user/password\r\n");
             return;
         }
-        link_notify_config_changed();
+        link_notify_config_changed(LINK_CONFIG_MQTT);
         chprintf(chp, "auth saved\r\n");
         return;
     }
 
     if (argc == 2 && strcmp(argv[0], "origin") == 0) {
+        if (!shell_confirm(chp, "apply gateway/node ID?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
         if (!config_set_origin(argv[1])) {
             chprintf(chp, "error: invalid origin\r\n");
             return;
         }
-        link_notify_config_changed();
+        link_notify_config_changed(LINK_CONFIG_MQTT);
         chprintf(chp, "origin saved\r\n");
         return;
     }
 
     if (argc == 2 && strcmp(argv[0], "ntp") == 0) {
+        if (!shell_confirm(chp, "apply NTP host?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
         if (!config_set_ntp(argv[1])) {
             chprintf(chp, "error: invalid NTP host\r\n");
             return;
         }
-        link_notify_config_changed();
+        link_notify_config_changed(LINK_CONFIG_NTP);
         chprintf(chp, "ntp saved\r\n");
         return;
     }
@@ -209,8 +264,15 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
             return;
         }
         uint16_t interval;
-        if (!parse_u16(argv[2], &interval) ||
-            !config_set_sensor(enabled, interval)) {
+        if (!parse_u16(argv[2], &interval)) {
+            chprintf(chp, "error: invalid sensor interval\r\n");
+            return;
+        }
+        if (!shell_confirm(chp, "apply sensor config?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
+        if (!config_set_sensor(enabled, interval)) {
             chprintf(chp, "error: invalid sensor interval\r\n");
             return;
         }
@@ -219,11 +281,15 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
     }
 
     if (argc == 1 && strcmp(argv[0], "clear") == 0) {
+        if (!shell_confirm(chp, "clear all settings?")) {
+            chprintf(chp, "cancelled\r\n");
+            return;
+        }
         if (!config_clear()) {
             chprintf(chp, "error: could not clear config\r\n");
             return;
         }
-        link_notify_config_changed();
+        link_notify_config_changed(LINK_CONFIG_ALL);
         chprintf(chp, "config cleared\r\n");
         return;
     }

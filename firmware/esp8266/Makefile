@@ -123,7 +123,7 @@ $(BUILD_DIR)/eagle.app.v6.ld: $(SDK_DIR)/ld/eagle.app.v6.ld | $(BUILD_DIR)
 $(TARGET): $(OBJS) $(SDK_MQTT_OBJS) $(COMMON_OBJS) $(BUILD_DIR)/eagle.app.v6.ld
 	$(CC) $(LDFLAGS) $(OBJS) $(SDK_MQTT_OBJS) $(COMMON_OBJS) $(LIBS) -o $@
 
-$(BUILD_DIR)/eagle.flash.bin $(BUILD_DIR)/eagle.irom0text.bin: $(TARGET)
+$(BUILD_DIR)/eagle.flash.bin $(BUILD_DIR)/eagle.irom0text.bin &: $(TARGET)
 	cd $(BUILD_DIR) && \
 		$(OBJCOPY) --only-section .text -O binary eagle.app.v6.out eagle.app.v6.text.bin && \
 		$(OBJCOPY) --only-section .data -O binary eagle.app.v6.out eagle.app.v6.data.bin && \

@@ -70,8 +70,7 @@ static bool reset_requested;
 static volatile bool passthrough_requested;
 static volatile bool passthrough_active;
 
-static bool config_dirty;
-static uint8_t config_stage;
+static uint8_t config_pending;
 
 typedef struct {
     uint8_t data[UKHAS_UPLOAD_DATA_MAX];
@@ -156,8 +155,7 @@ static void esp_reset(void)
     esp_ready = false;
     pending_kind = PENDING_NONE;
     pending_retries = 0;
-    config_dirty = false;
-    config_stage = 0;
+    config_pending = 0;
     wifi_state = UKHAS_WIFI_IDLE;
     mqtt_state = UKHAS_MQTT_IDLE;
     time_synced = false;
@@ -270,45 +268,26 @@ static void send_upload_now(uint8_t seq, const uint8_t *data, uint8_t len,
 
 static void handle_config_ack(uint8_t seq, const uint8_t *payload, uint8_t len)
 {
-    bool valid = false;
-
     state_lock();
-    if (pending_kind == PENDING_WIFI_SET && seq == pending_seq) {
-        valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
+    uint8_t bit = 0;
+    if (pending_kind == PENDING_WIFI_SET) {
+        bit = LINK_CONFIG_WIFI;
+    } else if (pending_kind == PENDING_MQTT_SET) {
+        bit = LINK_CONFIG_MQTT;
+    } else if (pending_kind == PENDING_NTP_SET) {
+        bit = LINK_CONFIG_NTP;
+    }
+
+    if (bit != 0 && seq == pending_seq) {
+        bool valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
         pending_kind = PENDING_NONE;
         pending_retries = 0;
         if (valid) {
-            config_stage = 1;
+            config_pending &= (uint8_t)~bit;
             config_acks++;
         } else {
             config_errors++;
-            config_dirty = true;
-            config_stage = 0;
-        }
-    } else if (pending_kind == PENDING_MQTT_SET && seq == pending_seq) {
-        valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
-        pending_kind = PENDING_NONE;
-        pending_retries = 0;
-        if (valid) {
-            config_stage = 2;
-            config_acks++;
-        } else {
-            config_errors++;
-            config_dirty = true;
-            config_stage = 0;
-        }
-    } else if (pending_kind == PENDING_NTP_SET && seq == pending_seq) {
-        valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
-        pending_kind = PENDING_NONE;
-        pending_retries = 0;
-        if (valid) {
-            config_dirty = false;
-            config_stage = 0;
-            config_acks++;
-        } else {
-            config_errors++;
-            config_dirty = true;
-            config_stage = 0;
+            config_pending |= bit;
         }
     }
     state_unlock();
@@ -331,8 +310,7 @@ static void handle_frame(const ukhas_link_frame_t *frame)
             ready_events++;
             if (!esp_ready) {
                 esp_ready = true;
-                config_dirty = true;
-                config_stage = 0;
+                config_pending = LINK_CONFIG_ALL;
                 pending_kind = PENDING_NONE;
                 pending_retries = 0;
                 last_ping_time = chVTGetSystemTime();
@@ -504,8 +482,7 @@ static THD_FUNCTION(link_thread, arg)
                         config_errors++;
                         pending_kind = PENDING_NONE;
                         pending_retries = 0;
-                        config_dirty = true;
-                        config_stage = 0;
+                        config_pending = LINK_CONFIG_ALL;
                         do_reset = true;
                     }
                 } else if (pending_kind == PENDING_PING) {
@@ -549,16 +526,16 @@ static THD_FUNCTION(link_thread, arg)
         }
 
         if (!do_reset && esp_ready && pending_kind == PENDING_NONE) {
-            if (config_dirty) {
+            if (config_pending != 0) {
                 uint8_t seq = next_sequence();
                 pending_seq = seq;
                 pending_since = now;
                 pending_retries = 0;
                 cfg_seq = seq;
-                if (config_stage == 0) {
+                if (config_pending & LINK_CONFIG_WIFI) {
                     pending_kind = PENDING_WIFI_SET;
                     do_config_wifi = true;
-                } else if (config_stage == 1) {
+                } else if (config_pending & LINK_CONFIG_MQTT) {
                     pending_kind = PENDING_MQTT_SET;
                     do_config_mqtt = true;
                 } else {
@@ -655,14 +632,19 @@ void link_request_reset(void)
     state_unlock();
 }
 
-void link_notify_config_changed(void)
+void link_notify_config_changed(uint8_t sections)
 {
     state_lock();
-    config_dirty = true;
-    config_stage = 0;
-    if (pending_kind == PENDING_WIFI_SET ||
-        pending_kind == PENDING_MQTT_SET ||
-        pending_kind == PENDING_NTP_SET) {
+    config_pending |= sections;
+    uint8_t pending_bit = 0;
+    if (pending_kind == PENDING_WIFI_SET) {
+        pending_bit = LINK_CONFIG_WIFI;
+    } else if (pending_kind == PENDING_MQTT_SET) {
+        pending_bit = LINK_CONFIG_MQTT;
+    } else if (pending_kind == PENDING_NTP_SET) {
+        pending_bit = LINK_CONFIG_NTP;
+    }
+    if (pending_bit != 0 && (sections & pending_bit) != 0) {
         pending_kind = PENDING_NONE;
         pending_retries = 0;
     }
