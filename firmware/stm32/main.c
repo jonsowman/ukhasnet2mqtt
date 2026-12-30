@@ -497,11 +497,27 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
     chprintf(chp, "Usage: esp [status|ping|reset|pub <data>|pt boot|pt norm]\r\n");
 }
 
+static void cmd_dfu(BaseSequentialStream *chp, int argc, char *argv[])
+{
+    (void)argv;
+    if (argc != 0) {
+        chprintf(chp, "Usage: dfu\r\n");
+        return;
+    }
+    chprintf(chp, "rebooting into USB DFU bootloader...\r\n");
+    chThdSleepMilliseconds(100);
+    ukhas_dfu_magic = UKHAS_DFU_MAGIC;
+    NVIC_SystemReset();
+    while (true) {
+    }
+}
+
 static const ShellCommand shell_commands[] = {
     {"esp", cmd_esp},
     {"cfg", cmd_cfg},
     {"rfm", cmd_rfm},
     {"htu", cmd_htu},
+    {"dfu", cmd_dfu},
     {NULL, NULL}
 };
 

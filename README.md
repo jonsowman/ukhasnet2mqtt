@@ -114,6 +114,8 @@ tools/
   `ARM_TOOLCHAIN=/path/to/bin`)
 - Black Magic Probe (SWD) for flashing/resetting the STM32
 - Network access for the one-time Xtensa toolchain download and Python packages
+- `dfu-util` (provides `dfu-util` and `dfuse-pack`) for the default STM32 `.dfu` image
+  and USB DFU flashing
 
 ### Install submodules and tools
 
@@ -169,8 +171,13 @@ make
 ```
 
 The Makefile uses `arm-none-eabi-gcc` from `PATH`; override with
-`make ARM_TOOLCHAIN=/path/to/arm-none-eabi/bin` if needed. The build produces
-`build/ukhasnet-stm32.elf`, `.bin`, and `.hex`.
+`make ARM_TOOLCHAIN=/path/to/arm-none-eabi/bin` if needed. The default build produces:
+
+- `build/ukhasnet-stm32.elf`
+- `build/ukhasnet-stm32.bin`
+- `build/ukhasnet-stm32.hex`
+- `build/ukhasnet-stm32.dfu` — DfuSe image for the STM32 ROM USB DFU bootloader
+  (built with `dfuse-pack`, address `0x08000000`, device `0483:df11`)
 
 Flash with the Black Magic Probe:
 
@@ -183,6 +190,29 @@ cd firmware/stm32 && make flash
 `tools/stm32_flash.py` uses the probe's raw GDB remote protocol (`vFlashErase`/`vFlashWrite`/
 `vFlashDone`) because the bundled GDB 13.2 crashes on batch `attach`, then resets the target via
 AIRCR so it restarts with the new firmware.
+
+#### USB DFU flashing (no probe required)
+
+The STM32F072 ROM USB DFU bootloader can also be used:
+
+- With physical access: hold the board **BOOT** button (`BOOT0`) while power-cycling/resetting.
+- From the running shell: run `dfu`. The firmware sets a reset-surviving flag and jumps to
+  system memory, so the device re-enumerates as `0483:df11` (STM32 BOOTLOADER).
+
+Then flash over USB using the default DfuSe artefact:
+
+```bash
+dfu-util -l
+dfu-util -d 0483:df11 -a 0 -D firmware/stm32/build/ukhasnet-stm32.dfu
+dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave
+# or from firmware/stm32:
+make flash-dfu
+```
+
+A raw `.bin` can still be flashed in a single command with
+`-s 0x08000000:leave -D build/ukhasnet-stm32.bin`.
+The config page at `0x0801F800` is outside the application binary and is preserved by a normal
+DFU download.
 
 ### 3. Verify the link
 
@@ -237,6 +267,8 @@ htu status                   HTU21D readings, counters and next packet sequence
 htu read                     read temperature and humidity immediately
 htu send                     read HTU21D and queue a gateway-originated packet now
 htu init                     reset/reinitialise the HTU21D and I2C2 bus
+
+dfu                          reboot into STM32 ROM USB DFU bootloader
 ```
 
 Configuration example:

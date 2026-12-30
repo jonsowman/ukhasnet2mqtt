@@ -88,6 +88,22 @@ ULIBS = -lm -lc -lnosys
 RULESPATH = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC
 include $(RULESPATH)/rules.mk
 
-.PHONY: flash
+DFU_DEVICE  ?= 0x0483:0xdf11
+DFU_ADDR    ?= 0x08000000
+DFUSE_PACK  ?= dfuse-pack
+DFU_FILE    := build/$(PROJECT).dfu
+
+# Always build the DfuSe firmware image alongside .elf/.bin/.hex.
+all: $(DFU_FILE)
+
+$(DFU_FILE): build/$(PROJECT).bin
+	@echo Creating $@
+	@$(DFUSE_PACK) -b $(DFU_ADDR):$< -D $(DFU_DEVICE) $@
+
+.PHONY: flash flash-dfu
 flash: build/$(PROJECT).bin
 	python3 $(ROOT)/tools/stm32_flash.py build/$(PROJECT).bin
+
+flash-dfu: $(DFU_FILE)
+	dfu-util -d 0483:df11 -a 0 -D $(DFU_FILE)
+	dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave

@@ -62,6 +62,47 @@ const PALConfig pal_default_config = {
 };
 #endif
 
+/*
+ * Kept in the linker's .ram0 (NOLOAD) section, which is not cleared by the
+ * CRT0 startup code, so the flag survives a system reset into early init.
+ * Placed before __ram0_free__, so the ChibiOS heap starts after it.
+ */
+__attribute__((section(".ram0"))) volatile unsigned int ukhas_dfu_magic;
+
+static bool jump_to_system_bootloader(void)
+{
+  const volatile uint32_t *vectors =
+      (const volatile uint32_t *)STM32F072_SYSTEM_MEMORY;
+  uint32_t msp = vectors[0];
+  uint32_t reset = vectors[1];
+
+  if (msp < 0x20000000u || msp > 0x20004000u || (reset & 1u) == 0u ||
+      reset < STM32F072_SYSTEM_MEMORY || reset >= 0x1FFFF000u) {
+    /* Unexpected vector table: fall back to normal application boot. */
+    return false;
+  }
+
+  RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
+  (void)RCC->APB2ENR;
+  SYSCFG->CFGR1 = (SYSCFG->CFGR1 & ~SYSCFG_CFGR1_MEM_MODE) |
+                  SYSCFG_CFGR1_MEM_MODE_0;
+  __asm volatile("dsb 0xF\n\tisb 0xF" ::: "memory");
+
+  __asm volatile(
+      "cpsid i\n\t"
+      "movs r0, #0\n\t"
+      "msr control, r0\n\t"
+      "isb\n\t"
+      "msr msp, %0\n\t"
+      "cpsie i\n\t"
+      "bx %1\n\t"
+      :
+      : "r"(msp), "r"(reset)
+      : "r0", "memory");
+  for (;;) {
+  }
+}
+
 /**
  * @brief   Early initialization code.
  * @details This initialization must be performed just after stack setup
@@ -69,6 +110,10 @@ const PALConfig pal_default_config = {
  */
 void __early_init(void) {
 
+  if (ukhas_dfu_magic == UKHAS_DFU_MAGIC) {
+    ukhas_dfu_magic = 0;
+    (void)jump_to_system_bootloader();
+  }
   stm32_clock_init();
 }
 

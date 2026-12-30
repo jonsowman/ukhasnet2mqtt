@@ -27,6 +27,11 @@
 #define BOARD_UKHASNETDONGLE
 #define BOARD_NAME                  "UKHASnet Dongle"
 
+#define UKHAS_DFU_MAGIC             0x4446554Du  /* "DFUM" */
+#define STM32F072_SYSTEM_MEMORY     0x1FFFC800u
+
+extern volatile unsigned int ukhas_dfu_magic;
+
 /*
  * Board oscillators-related settings.
  * NOTE: LSE not fitted.
