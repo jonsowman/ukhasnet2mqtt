@@ -194,7 +194,7 @@ members:
     "valid": false,
     "raw": "2iTnotanumber[AB]",
     "length": 17,
-    "error": "invalid temperature value"
+    "error": "invalid field value"
   }
 }
 ```

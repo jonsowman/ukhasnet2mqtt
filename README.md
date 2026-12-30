@@ -6,7 +6,7 @@ life: it receives 869.5 MHz UKHASnet radio packets from the onboard RFM69HW and 
 to an **MQTT broker** over Wi-Fi.
 
 The dongle is an STM32F072 board with an ESP8266 Wi-Fi module, an RFM69HW 869.5 MHz radio, an
-optional HTU21D sensor, and a native USB CDC port. This project provides an MQTT-oriented
+optional HTU21D sensor, and a native USB port (CDC serial shell and DFU bootloader). This project provides an MQTT-oriented
 firmware stack and USB configuration shell for that hardware, moving uploads away from the
 retired `ukhas.net` HTTP service to a self-hosted or public MQTT broker.
 
@@ -29,7 +29,8 @@ retired `ukhas.net` HTTP service to a self-hosted or public MQTT broker.
 - **ESP8266:** network coprocessor for Wi-Fi, MQTT connection/reconnect, QoS 1 publish, and
   JSON payload construction. It uses plain MQTT (no TLS), suitable for a local broker.
 - **USB shell:** `cfg` commands configure Wi-Fi and MQTT settings; `esp` commands inspect/reset
-  the link and trigger test publishes; `rfm` commands diagnose the radio.
+  the link and trigger test publishes; `rfm` commands diagnose the radio; `htu` commands read
+  and test the onboard sensor; `dfu` reboots into USB DFU.
 
 Hardware details, complete pinout, flash maps, and reverse-engineering notes are in
 [`docs/hardware.md`](docs/hardware.md).
@@ -83,6 +84,8 @@ Configuration is stored on the STM32 in the last 2 KiB flash page
 common/
   include/link_protocol.h     shared framing/message definitions
   src/link_protocol.c         shared COBS/CRC/frame codec
+  include/ukhasnet_packet.h   shared UKHASnet packet parser API
+  src/ukhasnet_packet.c       shared UKHASnet packet grammar parser
 docs/
   hardware.md                 hardware, pinout, flash maps, legacy firmware notes
   esp-link-protocol.md        detailed STM32 ↔ ESP8266 protocol specification
@@ -112,7 +115,8 @@ tools/
 - `git`
 - `arm-none-eabi-gcc` for the STM32 firmware (the Makefile looks in `PATH`, or pass
   `ARM_TOOLCHAIN=/path/to/bin`)
-- Black Magic Probe (SWD) for flashing/resetting the STM32
+- Black Magic Probe (SWD) for optional probe-based STM32 flashing/resetting; USB DFU can be
+  used instead
 - Network access for the one-time Xtensa toolchain download and Python packages
 - `dfu-util` (provides `dfu-util` and `dfuse-pack`) for the default STM32 `.dfu` image
   and USB DFU flashing
@@ -214,6 +218,22 @@ A raw `.bin` can still be flashed in a single command with
 The config page at `0x0801F800` is outside the application binary and is preserved by a normal
 DFU download.
 
+#### Exiting DFU without flashing
+
+To return to the existing application without writing a new image:
+
+```bash
+dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave
+```
+
+This sends the DfuSe Leave request, which resets/jumps back to the application at
+`0x08000000` without erasing anything. The application, saved configuration and flash
+contents are unchanged.
+
+A physical reset or power cycle also exits DFU mode and boots the application, because the
+BOOT0 pin is pulled low and the software DFU magic flag was cleared before entering the
+bootloader. (`dfu-util -e` / `DFU_DETACH` is not used by the STM32 ROM bootloader for this.)
+
 ### 3. Verify the link
 
 ```bash
@@ -267,6 +287,7 @@ htu status                   HTU21D readings, counters and next packet sequence
 htu read                     read temperature and humidity immediately
 htu send                     read HTU21D and queue a gateway-originated packet now
 htu init                     reset/reinitialise the HTU21D and I2C2 bus
+htu heater on|off            enable/disable HTU21D internal heater for diagnostics
 
 dfu                          reboot into STM32 ROM USB DFU bootloader
 ```
@@ -331,6 +352,13 @@ UKHASnet packet for MQTT, for example:
   `ukhasnet/v1/rx/<gateway>/<gateway>`
 
 Use `htu send` to trigger an immediate packet for testing or `htu read` to check the sensor.
+`htu status` includes the raw 14-bit measurement bytes, the sensor user register, and the
+two diagnostic status bits from each reading. `htu heater on|off` toggles the HTU21D heater
+for the datasheet heater diagnostic (temperature should rise and RH should fall).
+
+Note: on the current test board the HTU21D humidity channel reports diagnostic status `11`
+(short-circuit; raw `0xFFFF`), so the sensor itself is faulty/needs replacement. The I2C
+driver, CRC, temperature conversion and heater path are verified working.
 
 ## Current status and limitations
 
@@ -339,19 +367,24 @@ Use `htu send` to trigger an immediate packet for testing or `htu read` to check
 - The v1 MQTT packet representation and JSON Schema are implemented in firmware: the ESP
   parses UKHASnet packets, timestamps them via SNTP, publishes valid and invalid packets to
   `ukhasnet/v1/rx/...`, and the STM32 RFM69 receive thread forwards received packets.
-- The HTU21D sensor is working over I2C2; `htu read`, `htu status` and `htu send` are
-  implemented, and the gateway queues its own T/H packet every 180 seconds.
+- End-to-end MQTT publishing is verified on hardware with a local broker: received radio
+  packets and gateway-originated HTU21D packets were observed arriving on `ukhasnet/v1/rx/...`
+  with QoS 1 PUBACK (`uploads_ok` increments).
+- The RFM69HW SPI driver, receive-only UKHASnet configuration, RX polling, and shell
+  diagnostics are implemented and verified over the air (RegVersion `0x24`, RX opmode, raw
+  mode reception of node `JH9` packets with valid CRC).
+- HTU21D I2C driver, CRC checks, temperature/humidity conversion, periodic gateway packets
+  (`htu send`), raw diagnostic status and heater control are implemented. The sensor currently
+  fitted on the test board reports a humidity short-circuit diagnostic (`0xFFFF`, status `11`)
+  and an implausibly low temperature; temperature responds correctly to the heater test, so the
+  sensor is likely faulty rather than a driver bug.
 - Received_at timestamps require the ESP to reach `pool.ntp.org` (SNTP); early packets before
   time sync are reported as not ready.
-- STM32 firmware builds, flashes, resets the ESP, exchanges config and link frames, persists
-  settings to flash, and exposes the USB shell.
-- Link/config/persistence paths are verified on hardware. End-to-end MQTT delivery requires a
-  real Wi-Fi AP and broker; enter credentials with `cfg` and use `esp pub` to test.
+- The STM32 firmware supports both Black Magic Probe flashing and USB DFU. The default build
+  emits `ukhasnet-stm32.dfu`; the `dfu` shell command reboots into the ROM DFU bootloader, and
+  `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave` exits DFU back to the application without
+  flashing.
 - TLS is intentionally unsupported.
-- The RFM69HW SPI driver, receive-only UKHASnet configuration, RX polling, and shell
-  diagnostics are implemented; SPI identity/config is verified on hardware (RegVersion
-  `0x24`, RX opmode, config readback). Over-the-air reception still needs a matching 869.5 MHz
-  transmitter for validation.
 - Legacy firmware notes for the hardware are documented in
   [`docs/hardware.md`](docs/hardware.md).
 - ChibiOS is pinned to 3.0.5 for compatibility with the dongle board configuration.

@@ -10,7 +10,7 @@ hardware with the ukhasnet2mqtt MQTT bridge firmware.
 - **Wi-Fi:** ESP8266 module (ESP-03/ESP-07 style, 512 KiB SPI flash confirmed)
 - **Radio:** HopeRF RFM69HW (UKHASnet 869.5 MHz)
 - **Sensor:** HTU21D temperature/humidity over I²C2 (address `0x40`; used for gateway telemetry)
-- **Host interface:** STM32 native USB full-speed device (CDC-ACM virtual COM port)
+- **Host interface:** STM32 native USB full-speed device (CDC-ACM virtual COM port + ROM USB DFU bootloader)
 - **Debug:** SWD on PA13/PA14
 
 The original documented STM32 image was version `e238e48` (128 KiB dump, SHA-256
@@ -93,6 +93,19 @@ PC14/PC15 are used as GPIO LED outputs; the LSE crystal is not fitted.
 - **GPIOD / GPIOE:** initialized as pulled-up inputs; no application function.
 - **PA0, PA1, PA15, PB9, PC13–PC15, PF0, PF1:** initialized as push-pull outputs.
 
+## USB DFU / BOOT0
+
+The board has a **BOOT** tactile switch (`S1`) connected to STM32 `BOOT0` (pin 44), pulled down
+to GND through 10 kΩ (`R1`) and pulled up to +3.3 V when pressed. Holding BOOT while
+power-cycling/resetting enters the STM32F072 ROM USB DFU bootloader on the native USB connector
+(`0483:df11`). The board also has no dedicated reset button; reset is via SWD, NRST, or power.
+
+The running firmware also supports a software path: the shell command `dfu` sets a magic value
+in the non-zeroed `.ram0` RAM section, triggers a system reset, and `__early_init()` jumps to
+the system memory bootloader. The magic is cleared before the jump. A DfuSe Leave request
+(`dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave`) returns to the application without flashing;
+a normal hardware reset/power cycle also returns to the application because BOOT0 is low.
+
 ## Flash maps
 
 ### STM32F072xB (128 KiB internal flash)
@@ -103,7 +116,8 @@ PC14/PC15 are used as GPIO LED outputs; the LSE crystal is not fitted.
 | `0x0801F800`–`0x0801FFFF` | Persistent configuration page (last 2 KiB page) |
 
 Persisted configuration includes Wi-Fi SSID/password, MQTT broker host/port,
-optional MQTT username/password, and node origin/topic suffix.
+optional MQTT username/password, and gateway/node ID (`origin`). A normal
+DFU download of the application binary does not touch the configuration page.
 
 ### ESP8266 SPI flash (512 KiB, non-FOTA)
 

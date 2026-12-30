@@ -53,7 +53,7 @@ Limits:
 
 - WiFi SSID ≤ 32 bytes, WiFi password ≤ 64 bytes
 - MQTT host ≤ 64 bytes, MQTT username ≤ 32 bytes, MQTT password ≤ 32 bytes
-- gateway identity (`MQTT_SET` `origin` field) ≤ 32 bytes
+- gateway identity (`MQTT_SET` `origin` field) ≤ 16 bytes (`A-Z`, `0-9`; UKHASnet node ID)
 - upload data ≤ 64 bytes
 
 States:
