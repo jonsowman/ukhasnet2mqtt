@@ -100,7 +100,7 @@ firmware/
   stm32/                      STM32F072 ChibiOS application (USB shell/link/config)
 third_party/
   ESP8266_NONOS_SDK/          submodule pinned to v2.2.1
-  ChibiOS/                    submodule pinned to 3.0.5 (commit 7596c99)
+  ChibiOS/                    submodule pinned to 21.11.5 (commit f4bbadf)
 tools/
   install_toolchain.sh        installs xtensa-lx106-elf toolchain
   esp_flash.py                flash ESP through STM32 UART passthrough
@@ -524,4 +524,4 @@ packet is published while the fault is present.
 - TLS is intentionally unsupported.
 - Legacy firmware notes for the hardware are documented in
   [`docs/hardware.md`](docs/hardware.md).
-- ChibiOS is pinned to 3.0.5 for compatibility with the dongle board configuration.
+- ChibiOS is pinned to 21.11.5, with the STM32 configuration ported to the ChibiOS 21 HAL/RTOS APIs.

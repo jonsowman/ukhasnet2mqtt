@@ -7,11 +7,14 @@
 #define RFM_MAX_SPI_BURST  65u
 
 static const SPIConfig rfm_spicfg = {
-    NULL,
-    GPIOB,
-    GPIOB_RFM_SS,
-    SPI_CR1_BR_2,
-    SPI_CR2_DS_2 | SPI_CR2_DS_1 | SPI_CR2_DS_0
+    .circular = false,
+    .slave = false,
+    .data_cb = NULL,
+    .error_cb = NULL,
+    .ssport = GPIOB,
+    .sspad = GPIOB_RFM_SS,
+    .cr1 = SPI_CR1_BR_2,
+    .cr2 = SPI_CR2_DS_2 | SPI_CR2_DS_1 | SPI_CR2_DS_0
 };
 
 typedef struct {

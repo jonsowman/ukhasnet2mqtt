@@ -255,12 +255,10 @@ static const USBEndpointConfig ep2config = {
 static void usb_event(USBDriver *usbp, usbevent_t event) {
 
     switch (event) {
-        case USB_EVENT_RESET:
-            return;
         case USB_EVENT_ADDRESS:
             return;
         case USB_EVENT_CONFIGURED:
-            chSysLockFromISR();
+            osalSysLockFromISR();
 
             /* Enables the endpoints specified into the configuration.
                Note, this callback is invoked from an ISR so I-Class functions
@@ -271,16 +269,33 @@ static void usb_event(USBDriver *usbp, usbevent_t event) {
             /* Resetting the state of the CDC subsystem.*/
             sduConfigureHookI(&SDU1);
 
-            chSysUnlockFromISR();
+            osalSysUnlockFromISR();
             return;
+        case USB_EVENT_RESET:
+        case USB_EVENT_UNCONFIGURED:
         case USB_EVENT_SUSPEND:
+            osalSysLockFromISR();
+            sduSuspendHookI(&SDU1);
+            osalSysUnlockFromISR();
             return;
         case USB_EVENT_WAKEUP:
+            osalSysLockFromISR();
+            sduWakeupHookI(&SDU1);
+            osalSysUnlockFromISR();
             return;
         case USB_EVENT_STALLED:
             return;
     }
     return;
+}
+
+static void sof_handler(USBDriver *usbp) {
+
+    (void)usbp;
+
+    osalSysLockFromISR();
+    sduSOFHookI(&SDU1);
+    osalSysUnlockFromISR();
 }
 
 /*
@@ -290,7 +305,7 @@ static const USBConfig usbcfg = {
     usb_event,
     get_descriptor,
     sduRequestsHook,
-    NULL
+    sof_handler
 };
 
 /*

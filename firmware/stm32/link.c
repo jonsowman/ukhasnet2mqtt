@@ -468,7 +468,7 @@ static THD_FUNCTION(link_thread, arg)
         if (pending_kind != PENDING_NONE) {
             uint32_t timeout_ms = (pending_kind == PENDING_UPLOAD) ?
                                   UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
-            if (chVTTimeElapsedSinceX(pending_since) >= MS2ST(timeout_ms)) {
+            if (chVTTimeElapsedSinceX(pending_since) >= TIME_MS2I(timeout_ms)) {
                 if (pending_kind == PENDING_WIFI_SET ||
                     pending_kind == PENDING_MQTT_SET ||
                     pending_kind == PENDING_NTP_SET) {
@@ -556,7 +556,7 @@ static THD_FUNCTION(link_thread, arg)
                 }
                 local_upload_rssi = item->rssi;
                 local_upload_age_ms = item->age_ms +
-                    (uint32_t)ST2MS(chVTTimeElapsedSinceX(item->queued_at));
+                    (uint32_t)TIME_I2MS(chVTTimeElapsedSinceX(item->queued_at));
                 pending_upload_item = *item;
                 pending_upload_item.age_ms = local_upload_age_ms;
                 pending_upload_item.queued_at = now;
@@ -565,7 +565,7 @@ static THD_FUNCTION(link_thread, arg)
                 uploads_sent++;
             } else if ((do_ping_now ||
                         chVTTimeElapsedSinceX(last_ping_time) >=
-                            MS2ST(PING_INTERVAL_MS)) &&
+                            TIME_MS2I(PING_INTERVAL_MS)) &&
                        pending_kind == PENDING_NONE) {
                 uint8_t seq = next_sequence();
                 pending_kind = PENDING_PING;
@@ -579,7 +579,7 @@ static THD_FUNCTION(link_thread, arg)
         }
 
         if (!esp_ready && chVTTimeElapsedSinceX(reset_time) >=
-                            MS2ST(ESP_READY_TIMEOUT_MS) && !do_reset) {
+                            TIME_MS2I(ESP_READY_TIMEOUT_MS) && !do_reset) {
             do_reset = true;
         }
         state_unlock();

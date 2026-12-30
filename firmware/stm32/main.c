@@ -12,9 +12,10 @@
 
 #include <string.h>
 
-#define SHELL_WA_SIZE   THD_WORKING_AREA_SIZE(1280)
+extern volatile unsigned int ukhas_dfu_magic;
 
 static THD_WORKING_AREA(waUsbThread, 0x300);
+static THD_WORKING_AREA(waShellThread, 1280);
 static THD_WORKING_AREA(waRfmRxThread, 1024);
 
 static volatile bool rfm_raw_mode;
@@ -55,11 +56,11 @@ static void esp_passthrough(BaseSequentialStream *chp, bool bootloader)
     while (true) {
         msg_t c;
         while ((c = chnGetTimeout(&SD1, TIME_IMMEDIATE)) != STM_TIMEOUT) {
-            chSequentialStreamPut(chp, (uint8_t)c);
+            streamPut(chp, (uint8_t)c);
         }
         while ((c = chnGetTimeout((BaseChannel *)sdu, TIME_IMMEDIATE)) !=
                STM_TIMEOUT) {
-            chSequentialStreamPut(&SD1, (uint8_t)c);
+            streamPut(&SD1, (uint8_t)c);
         }
         chThdSleepMilliseconds(1);
     }
@@ -131,7 +132,7 @@ static bool shell_confirm(BaseSequentialStream *chp, const char *prompt)
     bool yes = false;
     while (true) {
         uint8_t c = 0;
-        size_t n = chnReadTimeout((BaseChannel *)chp, &c, 1, MS2ST(15000));
+        size_t n = chnReadTimeout((BaseChannel *)chp, &c, 1, TIME_MS2I(15000));
         if (n == 0) {
             chprintf(chp, "\r\ntimeout, cancelled\r\n");
             return false;
@@ -771,7 +772,7 @@ static void rfm_print_raw_packet(const rfm69_packet_t *pkt)
              pkt->len, pkt->rssi_dbm, pkt->crc_ok ? 1u : 0u);
     for (uint8_t i = 0; i < pkt->len; i++) {
         uint8_t c = pkt->data[i];
-        chSequentialStreamPut(chp, (c >= 0x20u && c <= 0x7Eu) ? c : '.');
+        streamPut(chp, (c >= 0x20u && c <= 0x7Eu) ? c : '.');
     }
     chprintf(chp, "\" hex=");
     for (uint8_t i = 0; i < pkt->len; i++) {
@@ -804,11 +805,11 @@ static THD_FUNCTION(rfm_rx_thread, arg)
             led_since = chVTGetSystemTime();
             led_on = true;
         }
-        if (chVTTimeElapsedSinceX(last_health) >= MS2ST(5000)) {
+        if (chVTTimeElapsedSinceX(last_health) >= TIME_MS2I(5000)) {
             last_health = chVTGetSystemTime();
             (void)rfm69_health_check();
         }
-        if (led_on && chVTTimeElapsedSinceX(led_since) >= MS2ST(500)) {
+        if (led_on && chVTTimeElapsedSinceX(led_since) >= TIME_MS2I(500)) {
             palClearPad(GPIOC, GPIOC_LED_868);
             led_on = false;
         }
@@ -829,7 +830,10 @@ static THD_FUNCTION(usb_thread, arg)
     while (true) {
         if (shelltp == NULL &&
             usb_cdc_sdu()->config->usbp->state == USB_ACTIVE) {
-            shelltp = shellCreate(&shell_cfg, SHELL_WA_SIZE, NORMALPRIO);
+            shell_cfg.sc_channel = (BaseSequentialStream *)usb_cdc_sdu();
+            shelltp = chThdCreateStatic(waShellThread, sizeof(waShellThread),
+                                        NORMALPRIO, shellThread,
+                                        &shell_cfg);
         } else if (shelltp != NULL && chThdTerminatedX(shelltp)) {
             chThdRelease(shelltp);
             shelltp = NULL;

@@ -75,7 +75,7 @@ static void htu_recover_locked(void)
 static uint8_t htu_send_cmd_locked(uint8_t cmd)
 {
     msg_t res = i2cMasterTransmitTimeout(&I2CD2, HTU21_ADDR, &cmd, 1,
-                                         NULL, 0, MS2ST(100));
+                                         NULL, 0, TIME_MS2I(100));
     if (res == MSG_OK) {
         return HTU21_OK;
     }
@@ -96,7 +96,7 @@ static uint8_t htu_measure_locked(uint8_t cmd, uint32_t wait_ms,
 
     uint8_t buf[3] = {0, 0, 0};
     msg_t res = i2cMasterReceiveTimeout(&I2CD2, HTU21_ADDR, buf, 3,
-                                        MS2ST(100));
+                                        TIME_MS2I(100));
     if (res != MSG_OK) {
         err = (res == MSG_TIMEOUT) ? HTU21_ERR_TIMEOUT : HTU21_ERR_BUS;
         htu_recover_locked();
@@ -138,7 +138,7 @@ static void htu_read_user_reg_locked(void)
     uint8_t cmd = 0xE7u;
     uint8_t reg = 0;
     msg_t res = i2cMasterTransmitTimeout(&I2CD2, HTU21_ADDR, &cmd, 1,
-                                         &reg, 1, MS2ST(100));
+                                         &reg, 1, TIME_MS2I(100));
     if (res == MSG_OK) {
         last_user_reg = reg;
         last_user_reg_ok = true;
@@ -167,7 +167,7 @@ bool htu21_set_heater(bool on)
     }
     uint8_t tx[2] = {0xE6u, reg};
     msg_t res = i2cMasterTransmitTimeout(&I2CD2, HTU21_ADDR, tx, 2,
-                                         NULL, 0, MS2ST(100));
+                                         NULL, 0, TIME_MS2I(100));
     if (res != MSG_OK) {
         htu_recover_locked();
         htu_unlock();

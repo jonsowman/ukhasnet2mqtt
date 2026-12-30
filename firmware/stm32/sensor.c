@@ -149,7 +149,7 @@ static THD_FUNCTION(sensor_thread, arg)
             continue;
         }
         uint32_t interval_ms = (uint32_t)cfg->sensor_interval_s * 1000u;
-        if (chVTTimeElapsedSinceX(last_send) >= MS2ST(interval_ms)) {
+        if (chVTTimeElapsedSinceX(last_send) >= TIME_MS2I(interval_ms)) {
             sensor_send_now(NULL, 0);
             last_send = chVTGetSystemTime();
         }

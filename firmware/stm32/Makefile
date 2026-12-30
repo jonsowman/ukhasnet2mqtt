@@ -1,5 +1,5 @@
 ##############################################################################
-# UKHASnet STM32F072 firmware (ChibiOS 3.0, bare-metal application)
+# UKHASnet STM32F072 firmware (ChibiOS 21.11, bare-metal application)
 ##############################################################################
 
 ROOT := $(abspath ../..)
@@ -20,6 +20,15 @@ endif
 ifeq ($(USE_LINK_GC),)
   USE_LINK_GC = yes
 endif
+ifeq ($(USE_LTO),)
+  USE_LTO = no
+endif
+ifeq ($(USE_SMART_BUILD),)
+  USE_SMART_BUILD = yes
+endif
+ifeq ($(USE_VERBOSE_COMPILE),)
+  USE_VERBOSE_COMPILE = no
+endif
 ifeq ($(USE_THUMB),)
   USE_THUMB = yes
 endif
@@ -31,26 +40,22 @@ ifeq ($(USE_EXCEPTIONS_STACKSIZE),)
 endif
 
 # ChibiOS components.
-include $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC/mk/startup_stm32f0xx.mk
+include $(CHIBIOS)/os/license/license.mk
+include $(CHIBIOS)/os/common/startup/ARMCMx/compilers/GCC/mk/startup_stm32f0xx.mk
 include $(CHIBIOS)/os/hal/hal.mk
 include $(CHIBIOS)/os/hal/ports/STM32/STM32F0xx/platform.mk
-include $(CHIBIOS)/os/hal/osal/rt/osal.mk
+include $(CHIBIOS)/os/hal/osal/rt-nil/osal.mk
 include $(CHIBIOS)/os/rt/rt.mk
-include $(CHIBIOS)/os/rt/ports/ARMCMx/compilers/GCC/mk/port_v6m.mk
+include $(CHIBIOS)/os/common/ports/ARMv6-M/compilers/GCC/mk/port.mk
+include $(CHIBIOS)/os/hal/lib/streams/streams.mk
+include $(CHIBIOS)/os/various/shell/shell.mk
 
 LDSCRIPT = STM32F072xB.ld
 BOARDSRC = board.c
 BOARDINC = .
 
-CSRC = $(STARTUPSRC) \
-       $(KERNSRC) \
-       $(PORTSRC) \
-       $(OSALSRC) \
-       $(HALSRC) \
-       $(PLATFORMSRC) \
+CSRC = $(ALLCSRC) \
        $(BOARDSRC) \
-       $(CHIBIOS)/os/various/shell.c \
-       $(CHIBIOS)/os/hal/lib/streams/chprintf.c \
        main.c \
        link.c \
        config.c \
@@ -60,11 +65,11 @@ CSRC = $(STARTUPSRC) \
        usb_cdc.c \
        $(ROOT)/common/src/link_protocol.c
 
-ASMSRC = $(STARTUPASM) $(PORTASM) $(OSALASM)
-INCDIR = $(STARTUPINC) $(KERNINC) $(PORTINC) $(OSALINC) \
-         $(HALINC) $(PLATFORMINC) $(BOARDINC) \
-         $(CHIBIOS)/os/hal/lib/streams $(CHIBIOS)/os/various \
-         $(ROOT)/common/include
+CPPSRC = $(ALLCPPSRC)
+ASMSRC = $(ALLASMSRC)
+ASMXSRC = $(ALLXASMSRC)
+
+INCDIR = $(ALLINC) $(BOARDINC) $(ROOT)/common/include
 
 MCU = cortex-m0
 TRGT = $(ARM_TOOLCHAIN)/arm-none-eabi-
@@ -84,10 +89,13 @@ CPPWARN = -Wall -Wextra -Wundef
 
 UDEFS = -DFW_VERSION=\"0.1.0\" \
         -DSHELL_MAX_LINE_LENGTH=160 \
-        -DSHELL_MAX_ARGUMENTS=8
+        -DSHELL_MAX_ARGUMENTS=8 \
+        -DSHELL_CMD_MEM_ENABLED=FALSE \
+        -DSHELL_CMD_TEST_ENABLED=FALSE
 ULIBS = -lm -lc -lnosys
 
-RULESPATH = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC
+RULESPATH = $(CHIBIOS)/os/common/startup/ARMCMx/compilers/GCC/mk
+include $(RULESPATH)/arm-none-eabi.mk
 include $(RULESPATH)/rules.mk
 
 DFU_DEVICE  ?= 0x0483:0xdf11
