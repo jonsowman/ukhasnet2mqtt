@@ -226,6 +226,41 @@ normative:
 6. For valid packets, numeric values that are omitted in the packet text are `null` in
    `values`; empty fields use `[]`.
 
+## Gateway status topic
+
+Independent of packet events, the gateway publishes retained presence/status state:
+
+```text
+ukhasnet/v1/status/<gateway>
+```
+
+- **QoS:** 0 for the online status, **retain=true**
+- **Last will:** QoS 1, retain=true, published by the broker if the gateway disconnects
+  unexpectedly
+
+Online example:
+
+```json
+{
+  "schema": "ukhasnet.status.v1",
+  "gateway": "MYDONGLE",
+  "online": true,
+  "firmware": "0.1.0",
+  "time_synced": true,
+  "free_heap": 36000
+}
+```
+
+Offline LWT payload:
+
+```json
+{
+  "schema": "ukhasnet.status.v1",
+  "gateway": "MYDONGLE",
+  "online": false
+}
+```
+
 ## Versioning
 
 - The topic namespace carries the version: `ukhasnet/v1/...`.

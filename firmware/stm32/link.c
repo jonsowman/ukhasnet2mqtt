@@ -12,7 +12,9 @@
 #define UPLOAD_TIMEOUT_MS         5000
 #define CONFIG_RETRIES_MAX        2
 #define ESP_READY_TIMEOUT_MS      5000
+#define ESP_FAIL_RESET_THRESHOLD  10
 #define UPLOAD_QUEUE_LEN          4
+#define UPLOAD_RETRIES_MAX        1
 
 static THD_WORKING_AREA(waLinkThread, 1024);
 
@@ -36,6 +38,7 @@ typedef enum {
     PENDING_PING,
     PENDING_WIFI_SET,
     PENDING_MQTT_SET,
+    PENDING_NTP_SET,
     PENDING_UPLOAD,
 } pending_kind_t;
 
@@ -47,6 +50,12 @@ static uint8_t fw_patch;
 static uint8_t wifi_state;
 static uint8_t wifi_ip[4];
 static uint8_t mqtt_state;
+static bool time_synced;
+static uint32_t time_epoch;
+static uint32_t esp_free_heap;
+static uint32_t mqtt_reconnects;
+static uint32_t mqtt_disconnects;
+static uint8_t link_fail_streak;
 
 static uint8_t next_seq = 1;
 static pending_kind_t pending_kind;
@@ -69,6 +78,7 @@ typedef struct {
     uint8_t len;
     int16_t rssi;
     uint32_t age_ms;
+    uint8_t retries;
     systime_t queued_at;
 } upload_item_t;
 
@@ -76,6 +86,7 @@ static upload_item_t upload_queue[UPLOAD_QUEUE_LEN];
 static uint8_t upload_head;
 static uint8_t upload_tail;
 static uint8_t upload_count;
+static upload_item_t pending_upload_item;
 
 static uint32_t pings_sent;
 static uint32_t pongs_received;
@@ -92,6 +103,8 @@ static uint32_t uploads_ok;
 static uint32_t uploads_failed;
 static uint32_t upload_timeouts;
 static uint32_t uploads_dropped;
+static uint32_t uploads_retried;
+static uint32_t esp_watchdog_resets;
 static uint8_t last_pong_seq;
 static uint8_t last_pong_len;
 static uint8_t last_upload_status;
@@ -147,9 +160,11 @@ static void esp_reset(void)
     config_stage = 0;
     wifi_state = UKHAS_WIFI_IDLE;
     mqtt_state = UKHAS_MQTT_IDLE;
+    time_synced = false;
+    time_epoch = 0;
+    esp_free_heap = 0;
+    link_fail_streak = 0;
     memset(wifi_ip, 0, sizeof(wifi_ip));
-    /* Green Wi-Fi LED is lit only while the station has an IP address. */
-    palClearPad(GPIOC, GPIOC_LED_WIFI);
     resets++;
     state_unlock();
 }
@@ -227,6 +242,19 @@ static void send_config_mqtt(uint8_t seq)
     send_frame(UKHAS_MSG_MQTT_SET, seq, 0, payload, (uint8_t)off);
 }
 
+static void send_config_ntp(uint8_t seq)
+{
+    const ukhas_config_t *cfg = config_get();
+    size_t host_len = strlen(cfg->ntp_host);
+    if (host_len == 0 || host_len > UKHAS_NTP_HOST_MAX) {
+        return;
+    }
+    uint8_t payload[1 + UKHAS_NTP_HOST_MAX];
+    payload[0] = (uint8_t)host_len;
+    memcpy(&payload[1], cfg->ntp_host, host_len);
+    send_frame(UKHAS_MSG_NTP_SET, seq, 0, payload, (uint8_t)(1 + host_len));
+}
+
 static void send_upload_now(uint8_t seq, const uint8_t *data, uint8_t len,
                             int16_t rssi, uint32_t age_ms)
 {
@@ -258,6 +286,18 @@ static void handle_config_ack(uint8_t seq, const uint8_t *payload, uint8_t len)
             config_stage = 0;
         }
     } else if (pending_kind == PENDING_MQTT_SET && seq == pending_seq) {
+        valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
+        pending_kind = PENDING_NONE;
+        pending_retries = 0;
+        if (valid) {
+            config_stage = 2;
+            config_acks++;
+        } else {
+            config_errors++;
+            config_dirty = true;
+            config_stage = 0;
+        }
+    } else if (pending_kind == PENDING_NTP_SET && seq == pending_seq) {
         valid = (len >= 1 && payload[0] == UKHAS_ACK_OK);
         pending_kind = PENDING_NONE;
         pending_retries = 0;
@@ -303,16 +343,21 @@ static void handle_frame(const ukhas_link_frame_t *frame)
             rx_frames++;
             wifi_state = frame->payload[0];
             memcpy(wifi_ip, &frame->payload[1], 4);
-            if (wifi_state == UKHAS_WIFI_GOT_IP) {
-                palSetPad(GPIOC, GPIOC_LED_WIFI);
-            } else {
-                palClearPad(GPIOC, GPIOC_LED_WIFI);
-            }
             state_unlock();
         } else if (frame->type == UKHAS_MSG_MQTT_STATE && frame->payload_len >= 1) {
             state_lock();
             rx_frames++;
             mqtt_state = frame->payload[0];
+            state_unlock();
+        } else if (frame->type == UKHAS_MSG_NET_STATUS &&
+                   frame->payload_len >= UKHAS_NET_STATUS_PAYLOAD_LEN) {
+            state_lock();
+            rx_frames++;
+            time_synced = frame->payload[0] != 0;
+            time_epoch = ukhas_link_get_u32(&frame->payload[1]);
+            esp_free_heap = ukhas_link_get_u32(&frame->payload[5]);
+            mqtt_reconnects = ukhas_link_get_u32(&frame->payload[9]);
+            mqtt_disconnects = ukhas_link_get_u32(&frame->payload[13]);
             state_unlock();
         }
         return;
@@ -334,6 +379,7 @@ static void handle_frame(const ukhas_link_frame_t *frame)
                 pongs_received++;
                 last_pong_seq = frame->seq;
                 last_pong_len = frame->payload_len;
+                link_fail_streak = 0;
             } else {
                 pong_errors++;
             }
@@ -342,18 +388,35 @@ static void handle_frame(const ukhas_link_frame_t *frame)
     } else if (frame->type == UKHAS_MSG_ACK) {
         state_lock();
         rx_frames++;
+        link_fail_streak = 0;
         state_unlock();
         handle_config_ack(frame->seq, frame->payload, frame->payload_len);
     } else if (frame->type == UKHAS_MSG_UPLOAD_RESULT &&
                frame->payload_len >= 1) {
         state_lock();
         rx_frames++;
+        link_fail_streak = 0;
         if (pending_kind == PENDING_UPLOAD && frame->seq == pending_seq) {
             last_upload_status = frame->payload[0];
+            systime_t now = chVTGetSystemTime();
             if (last_upload_status == UKHAS_UPLOAD_OK) {
                 uploads_ok++;
             } else {
                 uploads_failed++;
+                if (last_upload_status != UKHAS_UPLOAD_INVALID &&
+                    pending_upload_item.retries < UPLOAD_RETRIES_MAX) {
+                    if (upload_count < UPLOAD_QUEUE_LEN) {
+                        pending_upload_item.retries++;
+                        pending_upload_item.queued_at = now;
+                        upload_queue[upload_tail] = pending_upload_item;
+                        upload_tail =
+                            (uint8_t)((upload_tail + 1u) % UPLOAD_QUEUE_LEN);
+                        upload_count++;
+                        uploads_retried++;
+                    } else {
+                        uploads_dropped++;
+                    }
+                }
             }
             pending_kind = PENDING_NONE;
         }
@@ -408,6 +471,7 @@ static THD_FUNCTION(link_thread, arg)
         bool do_ping_now = false;
         bool do_config_wifi = false;
         bool do_config_mqtt = false;
+        bool do_config_ntp = false;
 
         systime_t now = chVTGetSystemTime();
 
@@ -428,7 +492,8 @@ static THD_FUNCTION(link_thread, arg)
                                   UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
             if (chVTTimeElapsedSinceX(pending_since) >= MS2ST(timeout_ms)) {
                 if (pending_kind == PENDING_WIFI_SET ||
-                    pending_kind == PENDING_MQTT_SET) {
+                    pending_kind == PENDING_MQTT_SET ||
+                    pending_kind == PENDING_NTP_SET) {
                     if (pending_retries < CONFIG_RETRIES_MAX) {
                         pending_retries++;
                         pending_since = now;
@@ -446,9 +511,39 @@ static THD_FUNCTION(link_thread, arg)
                 } else if (pending_kind == PENDING_PING) {
                     ping_timeouts++;
                     pending_kind = PENDING_NONE;
+                    if (link_fail_streak < 255u) {
+                        link_fail_streak++;
+                    }
+                    if (link_fail_streak >= ESP_FAIL_RESET_THRESHOLD) {
+                        link_fail_streak = 0;
+                        esp_watchdog_resets++;
+                        do_reset = true;
+                    }
                 } else if (pending_kind == PENDING_UPLOAD) {
                     upload_timeouts++;
                     pending_kind = PENDING_NONE;
+                    if (pending_upload_item.retries < UPLOAD_RETRIES_MAX) {
+                        if (upload_count < UPLOAD_QUEUE_LEN) {
+                            pending_upload_item.retries++;
+                            pending_upload_item.age_ms += UPLOAD_TIMEOUT_MS;
+                            pending_upload_item.queued_at = now;
+                            upload_queue[upload_tail] = pending_upload_item;
+                            upload_tail = (uint8_t)((upload_tail + 1u) %
+                                                    UPLOAD_QUEUE_LEN);
+                            upload_count++;
+                            uploads_retried++;
+                        } else {
+                            uploads_dropped++;
+                        }
+                    }
+                    if (link_fail_streak < 255u) {
+                        link_fail_streak++;
+                    }
+                    if (link_fail_streak >= ESP_FAIL_RESET_THRESHOLD) {
+                        link_fail_streak = 0;
+                        esp_watchdog_resets++;
+                        do_reset = true;
+                    }
                 }
             }
         }
@@ -463,9 +558,12 @@ static THD_FUNCTION(link_thread, arg)
                 if (config_stage == 0) {
                     pending_kind = PENDING_WIFI_SET;
                     do_config_wifi = true;
-                } else {
+                } else if (config_stage == 1) {
                     pending_kind = PENDING_MQTT_SET;
                     do_config_mqtt = true;
+                } else {
+                    pending_kind = PENDING_NTP_SET;
+                    do_config_ntp = true;
                 }
             } else if (upload_count > 0) {
                 upload_item_t *item = &upload_queue[upload_head];
@@ -482,6 +580,9 @@ static THD_FUNCTION(link_thread, arg)
                 local_upload_rssi = item->rssi;
                 local_upload_age_ms = item->age_ms +
                     (uint32_t)ST2MS(chVTTimeElapsedSinceX(item->queued_at));
+                pending_upload_item = *item;
+                pending_upload_item.age_ms = local_upload_age_ms;
+                pending_upload_item.queued_at = now;
                 upload_head = (uint8_t)((upload_head + 1u) % UPLOAD_QUEUE_LEN);
                 upload_count--;
                 uploads_sent++;
@@ -511,6 +612,8 @@ static THD_FUNCTION(link_thread, arg)
                 send_config_wifi(resend_seq);
             } else if (resend_kind == PENDING_MQTT_SET) {
                 send_config_mqtt(resend_seq);
+            } else if (resend_kind == PENDING_NTP_SET) {
+                send_config_ntp(resend_seq);
             }
         } else if (do_reset) {
             esp_reset();
@@ -518,6 +621,8 @@ static THD_FUNCTION(link_thread, arg)
             send_config_wifi(cfg_seq);
         } else if (do_config_mqtt) {
             send_config_mqtt(cfg_seq);
+        } else if (do_config_ntp) {
+            send_config_ntp(cfg_seq);
         } else if (up_seq != 0 && pending_kind == PENDING_UPLOAD) {
             send_upload_now(up_seq, local_upload, local_upload_len,
                             local_upload_rssi, local_upload_age_ms);
@@ -555,7 +660,9 @@ void link_notify_config_changed(void)
     state_lock();
     config_dirty = true;
     config_stage = 0;
-    if (pending_kind == PENDING_WIFI_SET || pending_kind == PENDING_MQTT_SET) {
+    if (pending_kind == PENDING_WIFI_SET ||
+        pending_kind == PENDING_MQTT_SET ||
+        pending_kind == PENDING_NTP_SET) {
         pending_kind = PENDING_NONE;
         pending_retries = 0;
     }
@@ -581,6 +688,7 @@ bool link_request_upload(const uint8_t *data, uint8_t len, int16_t rssi,
     item->len = len;
     item->rssi = rssi;
     item->age_ms = age_ms;
+    item->retries = 0;
     item->queued_at = chVTGetSystemTime();
     upload_tail = (uint8_t)((upload_tail + 1u) % UPLOAD_QUEUE_LEN);
     upload_count++;
@@ -599,6 +707,11 @@ void link_get_status(link_status_t *out)
     out->wifi_state = wifi_state;
     memcpy(out->wifi_ip, wifi_ip, 4);
     out->mqtt_state = mqtt_state;
+    out->time_synced = time_synced;
+    out->time_epoch = time_epoch;
+    out->esp_free_heap = esp_free_heap;
+    out->mqtt_reconnects = mqtt_reconnects;
+    out->mqtt_disconnects = mqtt_disconnects;
     out->pings_sent = pings_sent;
     out->pongs_received = pongs_received;
     out->ping_timeouts = ping_timeouts;
@@ -615,6 +728,8 @@ void link_get_status(link_status_t *out)
     out->upload_timeouts = upload_timeouts;
     out->uploads_queued = upload_count;
     out->uploads_dropped = uploads_dropped;
+    out->uploads_retried = uploads_retried;
+    out->esp_watchdog_resets = esp_watchdog_resets;
     out->last_pong_seq = last_pong_seq;
     out->last_pong_len = last_pong_len;
     out->last_upload_status = last_upload_status;

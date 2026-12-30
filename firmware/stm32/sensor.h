@@ -5,8 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SENSOR_INTERVAL_MS 180000u
-
 typedef struct {
     char next_sequence;
     uint32_t packets_queued;

@@ -33,6 +33,7 @@ static bool last_user_reg_ok;
 static uint32_t reads_ok;
 static uint32_t reads_failed;
 static uint8_t last_error;
+static bool diagnostic_fault;
 
 static uint8_t htu_crc8(const uint8_t *data, uint8_t len)
 {
@@ -109,6 +110,26 @@ static uint8_t htu_measure_locked(uint8_t cmd, uint32_t wait_ms,
     }
 
     *raw_out = (uint16_t)((((uint16_t)buf[0] << 8) | buf[1]) & 0xFFFCu);
+
+    uint8_t status = (uint8_t)(buf[1] & 0x03u);
+    if (cmd == HTU21_CMD_TEMP) {
+        if (status == 0x03u) {
+            return HTU21_ERR_DIAG_SHORT;
+        }
+        if (status != 0x00u) {
+            return HTU21_ERR_DIAG_OPEN;
+        }
+        if (buf[0] == 0u && buf[1] == 0u) {
+            return HTU21_ERR_DIAG_OPEN;
+        }
+    } else {
+        if (status == 0x03u) {
+            return HTU21_ERR_DIAG_SHORT;
+        }
+        if (status != 0x02u) {
+            return HTU21_ERR_DIAG_OPEN;
+        }
+    }
     return HTU21_OK;
 }
 
@@ -195,11 +216,15 @@ bool htu21_read(int16_t *temp_c_x100, uint16_t *humidity_x100)
     uint8_t temp_bytes[3] = {0, 0, 0};
     uint8_t err = htu_measure_locked(HTU21_CMD_TEMP, 55, &raw_temp,
                                      temp_bytes);
+    last_raw_temp = raw_temp;
+    memcpy(last_temp_bytes, temp_bytes, 3);
     if (err == HTU21_OK) {
         uint16_t raw_rh = 0;
         uint8_t hum_bytes[3] = {0, 0, 0};
         err = htu_measure_locked(HTU21_CMD_HUMIDITY, 20, &raw_rh,
                                  hum_bytes);
+        last_raw_humidity = raw_rh;
+        memcpy(last_humidity_bytes, hum_bytes, 3);
         if (err == HTU21_OK) {
             int32_t temp_term =
                 ((int32_t)raw_temp * 17572 + 32768) / 65536;
@@ -215,12 +240,9 @@ bool htu21_read(int16_t *temp_c_x100, uint16_t *humidity_x100)
 
             last_temp_c_x100 = (int16_t)temp;
             last_humidity_x100 = (uint16_t)rh;
-            last_raw_temp = raw_temp;
-            last_raw_humidity = raw_rh;
-            memcpy(last_temp_bytes, temp_bytes, 3);
-            memcpy(last_humidity_bytes, hum_bytes, 3);
             last_read_ok = true;
             present = true;
+            diagnostic_fault = false;
             last_error = HTU21_OK;
             reads_ok++;
             if (temp_c_x100 != NULL) {
@@ -235,7 +257,10 @@ bool htu21_read(int16_t *temp_c_x100, uint16_t *humidity_x100)
     }
 
     last_read_ok = false;
-    present = false;
+    present = (err == HTU21_ERR_BUS || err == HTU21_ERR_TIMEOUT ||
+               err == HTU21_ERR_CRC) ? false : present;
+    diagnostic_fault = (err == HTU21_ERR_DIAG_OPEN ||
+                        err == HTU21_ERR_DIAG_SHORT);
     last_error = err;
     reads_failed++;
     htu_unlock();
@@ -248,6 +273,7 @@ void htu21_get_status(htu21_status_t *out)
     out->initialized = initialized;
     out->present = present;
     out->last_read_ok = last_read_ok;
+    out->diagnostic_fault = diagnostic_fault;
     out->temp_c_x100 = last_temp_c_x100;
     out->humidity_x100 = last_humidity_x100;
     out->raw_temp = last_raw_temp;

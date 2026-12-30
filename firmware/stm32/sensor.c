@@ -137,9 +137,22 @@ static THD_FUNCTION(sensor_thread, arg)
     (void)arg;
     chRegSetThreadName("sensor");
 
+    /* Initial read updates diagnostics (and fault state for the status LED). */
+    (void)htu21_read(NULL, NULL);
+
+    systime_t last_send = chVTGetSystemTime();
     while (true) {
-        chThdSleepMilliseconds(SENSOR_INTERVAL_MS);
-        sensor_send_now(NULL, 0);
+        chThdSleepMilliseconds(1000);
+        const ukhas_config_t *cfg = config_get();
+        if (!cfg->sensor_enabled) {
+            last_send = chVTGetSystemTime();
+            continue;
+        }
+        uint32_t interval_ms = (uint32_t)cfg->sensor_interval_s * 1000u;
+        if (chVTTimeElapsedSinceX(last_send) >= MS2ST(interval_ms)) {
+            sensor_send_now(NULL, 0);
+            last_send = chVTGetSystemTime();
+        }
     }
 }
 

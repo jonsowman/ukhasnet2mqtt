@@ -15,7 +15,7 @@
  * covers type, seq, flags and payload.
  */
 
-#define UKHAS_LINK_PROTOCOL_VERSION 1u
+#define UKHAS_LINK_PROTOCOL_VERSION 2u
 #define UKHAS_LINK_MAX_PAYLOAD      192u
 #define UKHAS_LINK_HEADER_LEN       3u
 #define UKHAS_LINK_CRC_LEN          2u
@@ -30,6 +30,7 @@
 #define UKHAS_MQTT_USER_MAX        32u
 #define UKHAS_MQTT_PASS_MAX        32u
 #define UKHAS_MQTT_ORIGIN_MAX      32u
+#define UKHAS_NTP_HOST_MAX         64u
 #define UKHAS_UPLOAD_DATA_MAX      64u
 
 /* Message types */
@@ -42,6 +43,8 @@ enum ukhas_link_msg_type {
     UKHAS_MSG_WIFI_STATE    = 0x21,
     UKHAS_MSG_MQTT_SET      = 0x22,
     UKHAS_MSG_MQTT_STATE    = 0x23,
+    UKHAS_MSG_NTP_SET       = 0x24,
+    UKHAS_MSG_NET_STATUS    = 0x25,
     UKHAS_MSG_UPLOAD        = 0x30,
     UKHAS_MSG_UPLOAD_RESULT = 0x31,
 };
@@ -88,6 +91,13 @@ typedef struct {
     uint8_t fw_minor;
     uint8_t fw_patch;
 } ukhas_link_ready_payload_t;
+
+/*
+ * NET_STATUS payload (17 bytes, little-endian):
+ *   time_synced:u8, time_epoch:u32, free_heap:u32,
+ *   mqtt_reconnects:u32, mqtt_disconnects:u32
+ */
+#define UKHAS_NET_STATUS_PAYLOAD_LEN 17u
 
 typedef struct {
     uint8_t type;

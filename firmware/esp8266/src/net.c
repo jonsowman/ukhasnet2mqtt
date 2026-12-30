@@ -5,6 +5,7 @@
 #include "net.h"
 #include "link_protocol.h"
 #include "ukhasnet_packet.h"
+#include "user_config.h"
 
 #define NET_UPLOAD_TIMEOUT_MS 5000u
 #define NET_MQTT_RESTART_MS   1500u
@@ -35,8 +36,15 @@ static uint8_t gateway_id_len;
 static uint16_t mqtt_port;
 static bool mqtt_cfg_valid;
 
+static char ntp_host[UKHAS_NTP_HOST_MAX + 1];
+static uint8_t ntp_host_len;
+
 static MQTT_Client mqtt_client;
 static bool mqtt_client_initialized;
+static bool mqtt_ever_connected;
+static uint32_t mqtt_reconnect_count;
+static uint32_t mqtt_disconnect_count;
+static uint8_t mqtt_retry_delay_s;
 static os_timer_t mqtt_restart_timer;
 
 static os_timer_t upload_timeout_timer;
@@ -44,6 +52,10 @@ static bool upload_pending;
 static uint8_t upload_seq;
 static char topic_buf[NET_TOPIC_BUF_SIZE];
 static char json_buf[NET_JSON_BUF_SIZE];
+static char status_topic_buf[NET_TOPIC_BUF_SIZE];
+static char status_online_buf[256];
+static char status_offline_buf[160];
+static int status_online_len;
 static ukhasnet_packet_t parsed_packet;
 
 static bool sntp_started;
@@ -52,6 +64,8 @@ static uint32_t last_sntp_sec;
 static uint32_t time_base_sec;
 static uint32_t time_base_us;
 static os_timer_t sntp_track_timer;
+static bool last_reported_time_synced;
+static uint16_t net_status_ticks;
 
 typedef struct {
     char *buf;
@@ -88,6 +102,24 @@ static void send_upload_result(uint8_t seq, uint8_t status)
     }
 }
 
+static void send_net_status(void)
+{
+    if (notify_cb == NULL) {
+        return;
+    }
+    uint8_t payload[UKHAS_NET_STATUS_PAYLOAD_LEN];
+    os_memset(payload, 0, sizeof(payload));
+    payload[0] = time_synced ? 1u : 0u;
+    uint32_t epoch = time_synced ? sntp_get_current_timestamp() : 0u;
+    uint32_t free_heap = system_get_free_heap_size();
+    ukhas_link_put_u32(&payload[1], epoch);
+    ukhas_link_put_u32(&payload[5], free_heap);
+    ukhas_link_put_u32(&payload[9], mqtt_reconnect_count);
+    ukhas_link_put_u32(&payload[13], mqtt_disconnect_count);
+    notify_cb(UKHAS_MSG_NET_STATUS, 0, UKHAS_LINK_FLAG_EVENT,
+              payload, sizeof(payload));
+}
+
 static void sntp_update_clock(void)
 {
     if (!sntp_started) {
@@ -102,14 +134,28 @@ static void sntp_update_clock(void)
         last_sntp_sec = ts;
         time_base_sec = ts;
         time_base_us = us;
-        time_synced = true;
+        if (!time_synced) {
+            time_synced = true;
+        }
     }
 }
+
+static void publish_gateway_status(void);
 
 static void sntp_track_cb(void *arg)
 {
     (void)arg;
     sntp_update_clock();
+    net_status_ticks++;
+    if (time_synced != last_reported_time_synced ||
+        net_status_ticks >= 50u) {
+        if (time_synced != last_reported_time_synced) {
+            publish_gateway_status();
+        }
+        last_reported_time_synced = time_synced;
+        net_status_ticks = 0;
+        send_net_status();
+    }
 }
 
 static void sntp_start(void)
@@ -118,9 +164,29 @@ static void sntp_start(void)
         return;
     }
     sntp_set_timezone(0);
-    sntp_setservername(0, "pool.ntp.org");
+    sntp_setservername(0, ntp_host_len ? ntp_host : "pool.ntp.org");
     sntp_init();
     sntp_started = true;
+}
+
+void net_ntp_set(const char *host, uint8_t host_len)
+{
+    if (host_len == 0 || host_len > UKHAS_NTP_HOST_MAX) {
+        return;
+    }
+    os_memset(ntp_host, 0, sizeof(ntp_host));
+    os_memcpy(ntp_host, host, host_len);
+    ntp_host_len = host_len;
+
+    if (sntp_started) {
+        sntp_stop();
+        sntp_started = false;
+        time_synced = false;
+        last_sntp_sec = 0;
+        last_reported_time_synced = false;
+        sntp_start();
+        send_net_status();
+    }
 }
 
 static bool format_received_at(char *out, size_t cap, uint32_t age_ms)
@@ -426,23 +492,77 @@ static bool build_topic(bool valid, const uint8_t *raw,
     return true;
 }
 
+static void mqtt_restart_cb(void *arg);
+
+static void schedule_mqtt_restart(uint32_t delay_ms)
+{
+    os_timer_disarm(&mqtt_restart_timer);
+    os_timer_setfn(&mqtt_restart_timer, mqtt_restart_cb, NULL);
+    os_timer_arm(&mqtt_restart_timer, delay_ms, 0);
+}
+
+static void build_gateway_status_strings(void)
+{
+    sntp_update_clock();
+    os_sprintf(status_topic_buf, "ukhasnet/v1/status/%s", gateway_id);
+    os_sprintf(status_offline_buf,
+               "{\"schema\":\"ukhasnet.status.v1\",\"gateway\":\"%s\","
+               "\"online\":false}",
+               gateway_id);
+    status_online_len = os_sprintf(
+        status_online_buf,
+        "{\"schema\":\"ukhasnet.status.v1\",\"gateway\":\"%s\","
+        "\"online\":true,\"firmware\":\"%s\",\"time_synced\":%s,"
+        "\"free_heap\":%u}",
+        gateway_id, UKHAS_FW_VERSION,
+        time_synced ? "true" : "false",
+        (unsigned int)system_get_free_heap_size());
+}
+
+static void publish_gateway_status(void)
+{
+    if (!mqtt_client_initialized || mqtt_state != UKHAS_MQTT_CONNECTED) {
+        return;
+    }
+    build_gateway_status_strings();
+    if (status_online_len > 0) {
+        MQTT_Publish(&mqtt_client, status_topic_buf, status_online_buf,
+                     status_online_len, 0, 1);
+    }
+}
+
 static void mqtt_connected_cb(uint32_t *args)
 {
     (void)args;
     mqtt_state = UKHAS_MQTT_CONNECTED;
+    if (mqtt_ever_connected) {
+        mqtt_reconnect_count++;
+    } else {
+        mqtt_ever_connected = true;
+    }
+    mqtt_retry_delay_s = 5u;
     send_mqtt_state();
+    publish_gateway_status();
+    send_net_status();
 }
 
 static void mqtt_disconnected_cb(uint32_t *args)
 {
     (void)args;
     mqtt_state = UKHAS_MQTT_DISCONNECTED;
+    mqtt_disconnect_count++;
     send_mqtt_state();
     if (upload_pending) {
         upload_pending = false;
         os_timer_disarm(&upload_timeout_timer);
         send_upload_result(upload_seq, UKHAS_UPLOAD_FAILED);
     }
+    uint32_t delay = (uint32_t)mqtt_retry_delay_s * 1000u;
+    if (mqtt_retry_delay_s < 60u) {
+        mqtt_retry_delay_s = (uint8_t)(mqtt_retry_delay_s * 2u);
+    }
+    schedule_mqtt_restart(delay);
+    send_net_status();
 }
 
 static void mqtt_published_cb(uint32_t *args)
@@ -487,11 +607,14 @@ static void mqtt_start(void)
     os_sprintf(client_id, "ukhas-%02x%02x%02x%02x%02x%02x",
                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
+    build_gateway_status_strings();
     MQTT_InitConnection(&mqtt_client, (uint8_t *)mqtt_host, mqtt_port, SEC_NONSSL);
     MQTT_InitClient(&mqtt_client, (uint8_t *)client_id,
                     mqtt_user_len ? (uint8_t *)mqtt_user : NULL,
                     mqtt_pass_len ? (uint8_t *)mqtt_pass : NULL,
                     MQTT_KEEPALIVE, 1);
+    MQTT_InitLWT(&mqtt_client, (uint8_t *)status_topic_buf,
+                 (uint8_t *)status_offline_buf, 1, 1);
     MQTT_OnConnected(&mqtt_client, mqtt_connected_cb);
     MQTT_OnDisconnected(&mqtt_client, mqtt_disconnected_cb);
     MQTT_OnPublished(&mqtt_client, mqtt_published_cb);
@@ -505,7 +628,20 @@ static void mqtt_start(void)
 static void mqtt_restart_cb(void *arg)
 {
     (void)arg;
-    mqtt_start();
+    if (!mqtt_cfg_valid || wifi_state != UKHAS_WIFI_GOT_IP) {
+        return;
+    }
+    if (!mqtt_client_initialized) {
+        mqtt_start();
+        return;
+    }
+    if (mqtt_state == UKHAS_MQTT_CONNECTED ||
+        mqtt_state == UKHAS_MQTT_CONNECTING) {
+        return;
+    }
+    mqtt_state = UKHAS_MQTT_CONNECTING;
+    send_mqtt_state();
+    MQTT_Connect(&mqtt_client);
 }
 
 static void wifi_event_handler(System_Event_t *event)
@@ -519,7 +655,11 @@ static void wifi_event_handler(System_Event_t *event)
         wifi_state = UKHAS_WIFI_GOT_IP;
         send_wifi_state();
         sntp_start();
-        mqtt_start();
+        if (!mqtt_client_initialized) {
+            mqtt_start();
+        } else if (mqtt_state != UKHAS_MQTT_CONNECTED) {
+            schedule_mqtt_restart(NET_MQTT_RESTART_MS);
+        }
     } else if (event->event == EVENT_STAMODE_DISCONNECTED) {
         os_memset(wifi_ip, 0, sizeof(wifi_ip));
         wifi_state = UKHAS_WIFI_DISCONNECTED;
@@ -533,6 +673,7 @@ static void wifi_event_handler(System_Event_t *event)
             os_timer_disarm(&upload_timeout_timer);
             send_upload_result(upload_seq, UKHAS_UPLOAD_FAILED);
         }
+        send_net_status();
     }
 }
 
@@ -541,6 +682,7 @@ void net_init(net_notify_cb_t cb)
     notify_cb = cb;
     wifi_state = UKHAS_WIFI_IDLE;
     mqtt_state = UKHAS_MQTT_IDLE;
+    mqtt_retry_delay_s = 5u;
     os_memset(wifi_ip, 0, sizeof(wifi_ip));
 
     wifi_set_event_handler_cb(wifi_event_handler);
@@ -621,6 +763,7 @@ void net_mqtt_set(const char *host, uint8_t host_len, uint16_t port,
     mqtt_cfg_valid = (host_len > 0 && port > 0 && origin_len > 0);
 
     mqtt_state = UKHAS_MQTT_IDLE;
+    mqtt_retry_delay_s = 5u;
     send_mqtt_state();
 
     if (mqtt_client_initialized) {
@@ -630,7 +773,7 @@ void net_mqtt_set(const char *host, uint8_t host_len, uint16_t port,
 
     os_timer_disarm(&mqtt_restart_timer);
     if (mqtt_cfg_valid) {
-        os_timer_arm(&mqtt_restart_timer, NET_MQTT_RESTART_MS, 0);
+        schedule_mqtt_restart(NET_MQTT_RESTART_MS);
     }
 }
 

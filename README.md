@@ -74,9 +74,12 @@ The v1 MQTT representation is specified in
 - **QoS:** 1
 - **Retain:** false
 - **TLS:** not supported (plain MQTT)
+- **Gateway status/LWT:** retained status on `ukhasnet/v1/status/<gateway>` with an offline
+  last-will; online payload includes firmware version, time sync state and free heap.
 
-Configuration is stored on the STM32 in the last 2 KiB flash page
-(`0x0801F800`–`0x0801FFFF`) and pushed to the ESP after `READY` and whenever it changes.
+Configuration is stored in two A/B slots on the STM32 (`0x0801F000`–`0x0801F7FF` and
+`0x0801F800`–`0x0801FFFF`) and pushed to the ESP after `READY` and whenever it changes.
+Legacy single-slot configuration at `0x0801F800` is migrated automatically on first boot.
 
 ## Repository layout
 
@@ -182,6 +185,8 @@ The Makefile uses `arm-none-eabi-gcc` from `PATH`; override with
 - `build/ukhasnet-stm32.hex`
 - `build/ukhasnet-stm32.dfu` — DfuSe image for the STM32 ROM USB DFU bootloader
   (built with `dfuse-pack`, address `0x08000000`, device `0483:df11`)
+- Application flash limit is 124 KiB (`0x08000000`–`0x0801EFFF`); the last two 2 KiB pages
+  hold A/B configuration slots
 
 Flash with the Black Magic Probe:
 
@@ -215,8 +220,8 @@ make flash-dfu
 
 A raw `.bin` can still be flashed in a single command with
 `-s 0x08000000:leave -D build/ukhasnet-stm32.bin`.
-The config page at `0x0801F800` is outside the application binary and is preserved by a normal
-DFU download.
+The configuration pages (`0x0801F000`–`0x0801FFFF`) are outside the application binary and
+are preserved by a normal DFU download.
 
 #### Exiting DFU without flashing
 
@@ -243,7 +248,7 @@ python tools/stm32_link_test.py
 Expected result:
 
 ```text
-esp ready=1 proto=1 fw=0.1.0 ... config_acks=2 config_errors=0 ...
+esp ready=1 proto=2 fw=0.1.0 ... time_sync=1 ... config_acks=3 config_errors=0 ...
 STM32 LINK TEST PASSED
 ```
 
@@ -262,14 +267,20 @@ ChibiOS's command line; only the application-specific commands are listed below
 ### Serial command list
 
 ```text
+status                       combined summary of link, RFM, HTU, sensor, uptime and heap
+reboot                       reboot the STM32 application
+dfu                          reboot into STM32 ROM USB DFU bootloader
+
 cfg broker <host> <port>     MQTT broker IP/hostname and port (e.g. 1883)
 cfg wifi <ssid> <password>   Wi-Fi station credentials
 cfg auth <user|-> <pass|->   MQTT username/password; `-` means empty/anonymous
 cfg origin <name>            gateway/node ID (A-Z, 0-9, max 16); MQTT gateway + path origin
+cfg ntp <host>               NTP server hostname (default pool.ntp.org)
+cfg sensor <on|off> <secs>   enable/disable periodic HTU telemetry and set interval
 cfg show                     print current persisted settings
 cfg clear                    reset settings to defaults and save
 
-esp status                   link, Wi-Fi/MQTT state, counters, firmware version
+esp status                   link, Wi-Fi/MQTT/time state, heap and counters
 esp ping                     request an immediate LINK PING
 esp reset                    reset the ESP through the control GPIOs
 esp pub <data>               queue a test MQTT upload
@@ -280,17 +291,18 @@ rfm status                   config/presence, version, mode, IRQ flags, RSSI, co
 rfm version                  read RegVersion (expected 0x24)
 rfm init                     reset and reapply the RX configuration
 rfm reset                    pulse the hardware reset only
-rfm raw [on|off]             print every received radio packet to the USB console
+rfm raw <on|off|only>        print radio packets; `only` prints without uploading
 rfm reg <addr> [value]       read/write a register, decimal or 0x hex (e.g. rfm reg 0x10)
 
-htu status                   HTU21D readings, counters and next packet sequence
+htu status                   readings, diagnostic status/raw bytes, counters, interval
 htu read                     read temperature and humidity immediately
 htu send                     read HTU21D and queue a gateway-originated packet now
 htu init                     reset/reinitialise the HTU21D and I2C2 bus
 htu heater on|off            enable/disable HTU21D internal heater for diagnostics
-
-dfu                          reboot into STM32 ROM USB DFU bootloader
 ```
+
+The shell line length is 160 characters with up to 8 arguments, so long Wi-Fi/broker/NTP
+credentials fit.
 
 Configuration example:
 
@@ -302,13 +314,24 @@ cfg origin MYGATEWAY
 cfg show
 ```
 
-`esp status` includes `uploads_sent`, `uploads_ok`, `uploads_failed`, `upload_timeouts`,
-`uploads_queued`, `uploads_dropped`, and `last_upload_status` (`0` means the MQTT broker PUBACK
-was received). `rfm status` also reports `rx_packets`, `rx_crc_errors`, `rx_length_errors`,
-`last_len`, and `last_rssi`.
+`esp status` includes `time_sync`, `epoch`, `free_heap`, `mqtt_reconnects`,
+`mqtt_disconnects`, `uploads_sent`, `uploads_ok`, `uploads_failed`, `upload_timeouts`,
+`uploads_queued`, `uploads_dropped`, `uploads_retried`, `esp_watchdog_resets`, and
+`last_upload_status` (`0` means the MQTT broker PUBACK was received). `rfm status` also
+reports `rx_packets`, `rx_crc_errors`, `rx_length_errors`, `rx_fifo_overruns`,
+`rx_recoveries`, `last_len`, and `last_rssi`.
 
-The green Wi-Fi LED on `PC15` is lit while Wi-Fi is associated and has an IP address
-(`wifi=3` in `esp status`), and off otherwise.
+### Status LEDs and watchdogs
+
+- **PC15 green LED:** blinks while Wi-Fi is connecting, solid when it has an IP address,
+  off otherwise.
+- **PC13 aux LED:** fast blink when MQTT is disconnected, slow blink when connected but time
+  is not synced, double-blink when the HTU21D reports a diagnostic fault, solid when healthy.
+- **ESP watchdog:** repeated serial PING/upload timeouts reset the ESP automatically
+  (`esp_watchdog_resets`).
+- **STM32 IWDG:** about 4 s watchdog fed by the main status/LED loop.
+- **RFM69 health check:** every 5 s verifies version and RX mode and reinitialises the radio
+  if needed (`rx_recoveries`).
 
 ### RFM69 setup
 
@@ -326,20 +349,22 @@ queues uploads, and forwards raw packets to the ESP for UKHASnet parsing and MQT
 For radio debugging, enable raw console output:
 
 ```text
-rfm raw on
-RFM RX len=24 rssi=-72 crc=1 ascii="0aT21.53H40.12[AB]" hex=30 61 54 ...
+rfm raw on       # print and upload
+rfm raw only     # print without uploading
 rfm raw off
+RFM RX len=24 rssi=-72 crc=1 ascii="0aT21.53H40.12[AB]" hex=30 61 54 ...
 ```
 
 Raw mode prints every packet that reaches the RFM69 FIFO, with length, RSSI, CRC status,
-printable ASCII rendering and hex bytes. Packets continue to go through the normal MQTT upload
-path while raw mode is enabled.
+printable ASCII rendering and hex bytes. `rfm raw on` continues normal MQTT uploads;
+`rfm raw only` isolates the radio.
 
 ### HTU21D and gateway packets
 
 The HTU21D temperature/humidity sensor is read over I2C2 (`PB10` SCL, `PB11` SDA, address
-`0x40`). Every 180 seconds the STM32 reads the sensor and queues a gateway-originated
-UKHASnet packet for MQTT, for example:
+`0x40`). The periodic interval and enable state are configurable with `cfg sensor`; the
+default is every 180 seconds. When enabled and the reading is valid, the STM32 queues a
+gateway-originated UKHASnet packet for MQTT, for example:
 
 ```text
 0aT21.53H40.12[MYGATEWAY]
@@ -353,12 +378,16 @@ UKHASnet packet for MQTT, for example:
 
 Use `htu send` to trigger an immediate packet for testing or `htu read` to check the sensor.
 `htu status` includes the raw 14-bit measurement bytes, the sensor user register, and the
-two diagnostic status bits from each reading. `htu heater on|off` toggles the HTU21D heater
-for the datasheet heater diagnostic (temperature should rise and RH should fall).
+diagnostic fault state. The driver validates the HTU21D diagnostic status bits (temperature
+`00`, humidity `10`; `11` = short-circuit, `00` on a zero/all-one word = open-circuit) and
+refuses to queue a telemetry packet when a diagnostic fault is active.
+`htu heater on|off` toggles the HTU21D heater for the datasheet heater diagnostic
+(temperature should rise and RH should fall).
 
 Note: on the current test board the HTU21D humidity channel reports diagnostic status `11`
 (short-circuit; raw `0xFFFF`), so the sensor itself is faulty/needs replacement. The I2C
-driver, CRC, temperature conversion and heater path are verified working.
+driver, CRC, temperature conversion and heater path are verified working, and no invalid T/H
+packet is published while the fault is present.
 
 ## Current status and limitations
 
@@ -368,18 +397,21 @@ driver, CRC, temperature conversion and heater path are verified working.
   parses UKHASnet packets, timestamps them via SNTP, publishes valid and invalid packets to
   `ukhasnet/v1/rx/...`, and the STM32 RFM69 receive thread forwards received packets.
 - End-to-end MQTT publishing is verified on hardware with a local broker: received radio
-  packets and gateway-originated HTU21D packets were observed arriving on `ukhasnet/v1/rx/...`
-  with QoS 1 PUBACK (`uploads_ok` increments).
+  packets and gateway test packets were observed arriving on `ukhasnet/v1/rx/...` with QoS 1
+  PUBACK (`uploads_ok` increments).
 - The RFM69HW SPI driver, receive-only UKHASnet configuration, RX polling, and shell
   diagnostics are implemented and verified over the air (RegVersion `0x24`, RX opmode, raw
   mode reception of node `JH9` packets with valid CRC).
 - HTU21D I2C driver, CRC checks, temperature/humidity conversion, periodic gateway packets
-  (`htu send`), raw diagnostic status and heater control are implemented. The sensor currently
+  (`htu send`), raw diagnostic status, diagnostic-bit validation and heater control are
+  implemented. Configurable sensor interval/enable is via `cfg sensor`. The sensor currently
   fitted on the test board reports a humidity short-circuit diagnostic (`0xFFFF`, status `11`)
   and an implausibly low temperature; temperature responds correctly to the heater test, so the
-  sensor is likely faulty rather than a driver bug.
-- Received_at timestamps require the ESP to reach `pool.ntp.org` (SNTP); early packets before
-  time sync are reported as not ready.
+  sensor is likely faulty rather than a driver bug. Faulty readings are not published.
+- SNTP host is configurable (`cfg ntp`, default `pool.ntp.org`) and time-sync state is reported
+  in `esp status`. Early packets before time sync are reported as not ready.
+- MQTT reconnects with exponential backoff, publishes a retained online status and offline LWT
+  on `ukhasnet/v1/status/<gateway>`, and failed uploads are retried once.
 - The STM32 firmware supports both Black Magic Probe flashing and USB DFU. The default build
   emits `ukhasnet-stm32.dfu`; the `dfu` shell command reboots into the ROM DFU bootloader, and
   `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave` exits DFU back to the application without

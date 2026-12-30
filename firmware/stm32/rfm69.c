@@ -68,6 +68,8 @@ static uint32_t resets;
 static uint32_t rx_packets;
 static uint32_t rx_crc_errors;
 static uint32_t rx_length_errors;
+static uint32_t rx_fifo_overruns;
+static uint32_t rx_recoveries;
 static uint8_t last_packet_len;
 static int16_t last_rssi_dbm;
 
@@ -246,8 +248,14 @@ bool rfm69_poll_packet(rfm69_packet_t *out)
     rfm_lock();
     uint8_t flags2 = rfm_read_reg_unlocked(RFM69_REG_IRQ_FLAGS2);
     if (!(flags2 & RFM69_IRQFLAGS2_PAYLOADREADY)) {
+        if (flags2 & RFM69_IRQFLAGS2_FIFOOVERRUN) {
+            rx_fifo_overruns++;
+        }
         rfm_unlock();
         return false;
+    }
+    if (flags2 & RFM69_IRQFLAGS2_FIFOOVERRUN) {
+        rx_fifo_overruns++;
     }
 
     uint8_t len = rfm_read_reg_unlocked(RFM69_REG_FIFO);
@@ -280,6 +288,25 @@ bool rfm69_poll_packet(rfm69_packet_t *out)
     return true;
 }
 
+bool rfm69_health_check(void)
+{
+    if (!spi_started) {
+        return false;
+    }
+    rfm_lock();
+    uint8_t ver = rfm_read_reg_unlocked(RFM69_REG_VERSION);
+    uint8_t opmode = rfm_read_reg_unlocked(RFM69_REG_OPMODE);
+    rfm_unlock();
+
+    if (ver == RFM69_VERSION_EXPECTED &&
+        (opmode & 0x1Cu) == RFM69_MODE_RX) {
+        return true;
+    }
+
+    rx_recoveries++;
+    return rfm69_init();
+}
+
 bool rfm69_present(void)
 {
     return present;
@@ -303,6 +330,8 @@ void rfm69_get_status(rfm69_status_t *out)
     out->rx_packets = rx_packets;
     out->rx_crc_errors = rx_crc_errors;
     out->rx_length_errors = rx_length_errors;
+    out->rx_fifo_overruns = rx_fifo_overruns;
+    out->rx_recoveries = rx_recoveries;
     out->last_packet_len = last_packet_len;
     out->last_rssi_dbm = last_rssi_dbm;
 

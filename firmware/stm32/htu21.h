@@ -15,12 +15,15 @@ enum htu21_error {
     HTU21_ERR_BUS = 1,
     HTU21_ERR_TIMEOUT = 2,
     HTU21_ERR_CRC = 3,
+    HTU21_ERR_DIAG_OPEN = 4,
+    HTU21_ERR_DIAG_SHORT = 5,
 };
 
 typedef struct {
     bool initialized;
     bool present;
     bool last_read_ok;
+    bool diagnostic_fault;
     int16_t temp_c_x100;
     uint16_t humidity_x100;
     uint16_t raw_temp;

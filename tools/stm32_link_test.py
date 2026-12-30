@@ -13,11 +13,14 @@ from esp_flash import find_stm32_port
 STATUS_RE = re.compile(
     r"esp ready=(\d+) proto=(\d+) fw=(\d+)\.(\d+)\.(\d+) "
     r"wifi=(\d+) ip=(\d+)\.(\d+)\.(\d+)\.(\d+) mqtt=(\d+) "
+    r"time_sync=(\d+) epoch=(\d+) free_heap=(\d+) "
+    r"mqtt_reconnects=(\d+) mqtt_disconnects=(\d+) "
     r"pings=(\d+) pongs=(\d+) timeouts=(\d+) pong_errors=(\d+) "
     r"ready_events=(\d+) rx_frames=(\d+) rx_errors=(\d+) resets=(\d+) "
     r"config_acks=(\d+) config_errors=(\d+) "
     r"uploads_sent=(\d+) uploads_ok=(\d+) uploads_failed=(\d+) "
     r"upload_timeouts=(\d+) uploads_queued=(\d+) uploads_dropped=(\d+) "
+    r"uploads_retried=(\d+) esp_watchdog_resets=(\d+) "
     r"last_pong_seq=(\d+) last_pong_len=(\d+) "
     r"last_upload_status=(\d+)"
 )
@@ -45,10 +48,13 @@ def query_status(ser, timeout=2.0):
     keys = [
         "ready", "proto", "fw_major", "fw_minor", "fw_patch",
         "wifi_state", "ip0", "ip1", "ip2", "ip3", "mqtt_state",
+        "time_sync", "epoch", "free_heap", "mqtt_reconnects",
+        "mqtt_disconnects",
         "pings", "pongs", "timeouts", "pong_errors", "ready_events",
         "rx_frames", "rx_errors", "resets", "config_acks", "config_errors",
         "uploads_sent", "uploads_ok", "uploads_failed", "upload_timeouts",
-        "uploads_queued", "uploads_dropped", "last_pong_seq", "last_pong_len",
+        "uploads_queued", "uploads_dropped", "uploads_retried",
+        "esp_watchdog_resets", "last_pong_seq", "last_pong_len",
         "last_upload_status",
     ]
     return dict(zip(keys, map(int, match.groups()))), data
@@ -76,7 +82,7 @@ def main():
         while time.time() < deadline:
             last, raw = query_status(ser)
             if (last["ready"] == 1 and last["pongs"] >= 2 and
-                    last["config_acks"] >= 2):
+                    last["config_acks"] >= 3):
                 print(raw.strip())
                 print(
                     "STM32 LINK TEST PASSED "

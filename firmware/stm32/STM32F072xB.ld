@@ -20,12 +20,12 @@
 /*
  * STM32F072xB memory setup.
  *
- * 1k flash is removed from the end of the flash block to allow it to
- * be used for NV storage (ssid, password)
+ * The last two 2 KiB flash pages are reserved for A/B configuration slots
+ * (0x0801F000 and 0x0801F800).
  */
 MEMORY
 {
-    flash : org = 0x08000000, len = 126k
+    flash : org = 0x08000000, len = 124k
     ram0  : org = 0x20000000, len = 16k
     ram1  : org = 0x00000000, len = 0
     ram2  : org = 0x00000000, len = 0

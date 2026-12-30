@@ -141,6 +141,7 @@ static void ICACHE_FLASH_ATTR ready_timer_cb(void *arg)
 
 static uint8_t last_wifi_seq;
 static uint8_t last_mqtt_seq;
+static uint8_t last_ntp_seq;
 
 static void ICACHE_FLASH_ATTR send_ack(uint8_t seq, uint8_t status)
 {
@@ -217,6 +218,29 @@ static void ICACHE_FLASH_ATTR handle_mqtt_set(const uint8_t seq,
     send_ack(seq, UKHAS_ACK_OK);
 }
 
+static void ICACHE_FLASH_ATTR handle_ntp_set(const uint8_t seq,
+                                             const uint8_t *payload,
+                                             uint8_t payload_len)
+{
+    if (payload_len < 1) {
+        send_ack(seq, UKHAS_ACK_INVALID);
+        return;
+    }
+    uint8_t host_len = payload[0];
+    if (host_len == 0 || host_len > UKHAS_NTP_HOST_MAX ||
+        (uint16_t)payload_len != (uint16_t)(1u + host_len)) {
+        send_ack(seq, UKHAS_ACK_INVALID);
+        return;
+    }
+    if (seq != 0 && seq == last_ntp_seq) {
+        send_ack(seq, UKHAS_ACK_OK);
+        return;
+    }
+    last_ntp_seq = seq;
+    net_ntp_set((const char *)&payload[1], host_len);
+    send_ack(seq, UKHAS_ACK_OK);
+}
+
 static void ICACHE_FLASH_ATTR handle_upload(const uint8_t seq,
                                             const uint8_t *payload,
                                             uint8_t payload_len)
@@ -260,6 +284,9 @@ static void ICACHE_FLASH_ATTR handle_frame(const ukhas_link_frame_t *frame)
         break;
     case UKHAS_MSG_MQTT_SET:
         handle_mqtt_set(frame->seq, frame->payload, frame->payload_len);
+        break;
+    case UKHAS_MSG_NTP_SET:
+        handle_ntp_set(frame->seq, frame->payload, frame->payload_len);
         break;
     case UKHAS_MSG_UPLOAD:
         handle_upload(frame->seq, frame->payload, frame->payload_len);

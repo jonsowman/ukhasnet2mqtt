@@ -12,12 +12,13 @@
 
 #include <string.h>
 
-#define SHELL_WA_SIZE   THD_WORKING_AREA_SIZE(1024)
+#define SHELL_WA_SIZE   THD_WORKING_AREA_SIZE(1280)
 
 static THD_WORKING_AREA(waUsbThread, 0x300);
 static THD_WORKING_AREA(waRfmRxThread, 1024);
 
 static volatile bool rfm_raw_mode;
+static volatile bool rfm_raw_only;
 
 static void esp_passthrough(BaseSequentialStream *chp, bool bootloader)
 {
@@ -129,12 +130,16 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
     if (argc == 1 && strcmp(argv[0], "show") == 0) {
         chprintf(chp,
                  "broker=%s:%u origin=%s user=%s pass=%s\r\n"
-                 "wifi_ssid=%s wifi_pass=%s\r\n",
+                 "wifi_ssid=%s wifi_pass=%s ntp=%s\r\n"
+                 "sensor=%s interval=%u\r\n",
                  cfg->broker_host, cfg->broker_port, cfg->origin,
                  cfg->mqtt_user[0] ? cfg->mqtt_user : "-",
                  cfg->mqtt_pass[0] ? "(set)" : "(empty)",
                  cfg->wifi_ssid[0] ? cfg->wifi_ssid : "-",
-                 cfg->wifi_pass[0] ? "(set)" : "(empty)");
+                 cfg->wifi_pass[0] ? "(set)" : "(empty)",
+                 cfg->ntp_host[0] ? cfg->ntp_host : "-",
+                 cfg->sensor_enabled ? "on" : "off",
+                 cfg->sensor_interval_s);
         return;
     }
 
@@ -182,6 +187,37 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
         return;
     }
 
+    if (argc == 2 && strcmp(argv[0], "ntp") == 0) {
+        if (!config_set_ntp(argv[1])) {
+            chprintf(chp, "error: invalid NTP host\r\n");
+            return;
+        }
+        link_notify_config_changed();
+        chprintf(chp, "ntp saved\r\n");
+        return;
+    }
+
+    if (argc == 3 && strcmp(argv[0], "sensor") == 0) {
+        bool enabled;
+        if (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "1") == 0) {
+            enabled = true;
+        } else if (strcmp(argv[1], "off") == 0 ||
+                   strcmp(argv[1], "0") == 0) {
+            enabled = false;
+        } else {
+            chprintf(chp, "Usage: cfg sensor <on|off> <interval_seconds>\r\n");
+            return;
+        }
+        uint16_t interval;
+        if (!parse_u16(argv[2], &interval) ||
+            !config_set_sensor(enabled, interval)) {
+            chprintf(chp, "error: invalid sensor interval\r\n");
+            return;
+        }
+        chprintf(chp, "sensor saved\r\n");
+        return;
+    }
+
     if (argc == 1 && strcmp(argv[0], "clear") == 0) {
         if (!config_clear()) {
             chprintf(chp, "error: could not clear config\r\n");
@@ -194,7 +230,8 @@ static void cmd_cfg(BaseSequentialStream *chp, int argc, char *argv[])
 
     chprintf(chp,
              "Usage: cfg show | clear | broker <host> <port> | "
-             "wifi <ssid> <pass> | auth <user|-> <pass|-> | origin <name>\r\n");
+             "wifi <ssid> <pass> | auth <user|-> <pass|-> | origin <name> | "
+             "ntp <host> | sensor <on|off> <interval_seconds>\r\n");
 }
 
 static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
@@ -202,11 +239,13 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
     if (argc == 0 || (argc == 1 && strcmp(argv[0], "status") == 0)) {
         rfm69_status_t st;
         rfm69_get_status(&st);
+        uint8_t raw_state = !rfm_raw_mode ? 0u : (rfm_raw_only ? 2u : 1u);
         chprintf(chp,
                  "rfm init=%u present=%u version=0x%02x opmode=0x%02x "
                  "irq1=0x%02x irq2=0x%02x rssi_raw=%u rssi=%d init_count=%lu "
                  "init_failures=%lu resets=%lu rx_packets=%lu rx_crc_errors=%lu "
-                 "rx_length_errors=%lu last_len=%u last_rssi=%d raw=%u\r\n",
+                 "rx_length_errors=%lu rx_fifo_overruns=%lu rx_recoveries=%lu "
+                 "last_len=%u last_rssi=%d raw=%u\r\n",
                  st.initialized ? 1u : 0u,
                  st.present ? 1u : 0u,
                  st.version,
@@ -221,9 +260,11 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
                  (unsigned long)st.rx_packets,
                  (unsigned long)st.rx_crc_errors,
                  (unsigned long)st.rx_length_errors,
+                 (unsigned long)st.rx_fifo_overruns,
+                 (unsigned long)st.rx_recoveries,
                  st.last_packet_len,
                  st.last_rssi_dbm,
-                 rfm_raw_mode ? 1u : 0u);
+                 raw_state);
         return;
     }
 
@@ -250,20 +291,28 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
     if (argc >= 1 && argc <= 2 && strcmp(argv[0], "raw") == 0) {
         if (argc == 1) {
             chprintf(chp, "rfm raw mode %s\r\n",
-                     rfm_raw_mode ? "on" : "off");
+                     !rfm_raw_mode ? "off" : (rfm_raw_only ? "only" : "on"));
             return;
         }
         if (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "1") == 0) {
             rfm_raw_mode = true;
+            rfm_raw_only = false;
             chprintf(chp, "rfm raw mode on\r\n");
+            return;
+        }
+        if (strcmp(argv[1], "only") == 0) {
+            rfm_raw_mode = true;
+            rfm_raw_only = true;
+            chprintf(chp, "rfm raw mode only\r\n");
             return;
         }
         if (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "0") == 0) {
             rfm_raw_mode = false;
+            rfm_raw_only = false;
             chprintf(chp, "rfm raw mode off\r\n");
             return;
         }
-        chprintf(chp, "Usage: rfm raw <on|off>\r\n");
+        chprintf(chp, "Usage: rfm raw <on|off|only>\r\n");
         return;
     }
 
@@ -291,7 +340,7 @@ static void cmd_rfm(BaseSequentialStream *chp, int argc, char *argv[])
     }
 
     chprintf(chp,
-             "Usage: rfm [status|version|init|reset|raw <on|off>|"
+             "Usage: rfm [status|version|init|reset|raw <on|off|only>|"
              "reg <addr> [value]]\r\n");
 }
 
@@ -313,26 +362,48 @@ static void print_humidity(BaseSequentialStream *chp, uint16_t hum_x100)
              (unsigned long)(hum_x100 % 100));
 }
 
+static const char *htu_error_str(uint8_t err)
+{
+    switch (err) {
+    case HTU21_OK:
+        return "ok";
+    case HTU21_ERR_BUS:
+        return "bus";
+    case HTU21_ERR_TIMEOUT:
+        return "timeout";
+    case HTU21_ERR_CRC:
+        return "crc";
+    case HTU21_ERR_DIAG_OPEN:
+        return "diag open-circuit";
+    case HTU21_ERR_DIAG_SHORT:
+        return "diag short-circuit";
+    default:
+        return "unknown";
+    }
+}
+
 static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
 {
     if (argc == 0 || (argc == 1 && strcmp(argv[0], "status") == 0)) {
         htu21_status_t hs;
         sensor_status_t ss;
+        const ukhas_config_t *cfg = config_get();
         htu21_get_status(&hs);
         sensor_get_status(&ss);
         chprintf(chp,
-                 "htu init=%u present=%u last_ok=%u temp=",
+                 "htu init=%u present=%u last_ok=%u fault=%u temp=",
                  hs.initialized ? 1u : 0u,
                  hs.present ? 1u : 0u,
-                 hs.last_read_ok ? 1u : 0u);
+                 hs.last_read_ok ? 1u : 0u,
+                 hs.diagnostic_fault ? 1u : 0u);
         print_temp(chp, hs.temp_c_x100);
         chprintf(chp, " rh=");
         print_humidity(chp, hs.humidity_x100);
         chprintf(chp,
                  " raw_t=0x%04x raw_h=0x%04x tb=%02x,%02x,%02x "
                  "hb=%02x,%02x,%02x reg_ok=%u reg=0x%02x reads=%lu "
-                 "errors=%lu last_error=%u seq=%c packets=%lu "
-                 "send_failed=%lu interval=%lu\r\n",
+                 "errors=%lu last_error=%u(%s) seq=%c packets=%lu "
+                 "send_failed=%lu sensor=%s interval=%u\r\n",
                  hs.raw_temp,
                  hs.raw_humidity,
                  hs.temp_bytes[0], hs.temp_bytes[1], hs.temp_bytes[2],
@@ -343,10 +414,12 @@ static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
                  (unsigned long)hs.reads_ok,
                  (unsigned long)hs.reads_failed,
                  hs.last_error,
+                 htu_error_str(hs.last_error),
                  ss.next_sequence,
                  (unsigned long)ss.packets_queued,
                  (unsigned long)ss.packets_failed,
-                 (unsigned long)SENSOR_INTERVAL_MS);
+                 cfg->sensor_enabled ? "on" : "off",
+                 cfg->sensor_interval_s);
         return;
     }
 
@@ -356,8 +429,8 @@ static void cmd_htu(BaseSequentialStream *chp, int argc, char *argv[])
         if (!htu21_read(&temp_x100, &hum_x100)) {
             htu21_status_t hs;
             htu21_get_status(&hs);
-            chprintf(chp, "htu read FAILED (last_error=%u)\r\n",
-                     hs.last_error);
+            chprintf(chp, "htu read FAILED (last_error=%u: %s)\r\n",
+                     hs.last_error, htu_error_str(hs.last_error));
             return;
         }
         chprintf(chp, "htu temp=");
@@ -432,11 +505,14 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
         link_get_status(&st);
         chprintf(chp,
                  "esp ready=%u proto=%u fw=%u.%u.%u wifi=%u "
-                 "ip=%u.%u.%u.%u mqtt=%u pings=%lu pongs=%lu "
+                 "ip=%u.%u.%u.%u mqtt=%u time_sync=%u epoch=%lu "
+                 "free_heap=%lu mqtt_reconnects=%lu mqtt_disconnects=%lu "
+                 "pings=%lu pongs=%lu "
                  "timeouts=%lu pong_errors=%lu ready_events=%lu rx_frames=%lu "
                  "rx_errors=%lu resets=%lu config_acks=%lu config_errors=%lu "
                  "uploads_sent=%lu uploads_ok=%lu uploads_failed=%lu "
                  "upload_timeouts=%lu uploads_queued=%lu uploads_dropped=%lu "
+                 "uploads_retried=%lu esp_watchdog_resets=%lu "
                  "last_pong_seq=%u last_pong_len=%u "
                  "last_upload_status=%u\r\n",
                  st.esp_ready ? 1u : 0u,
@@ -445,6 +521,11 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
                  st.wifi_state,
                  st.wifi_ip[0], st.wifi_ip[1], st.wifi_ip[2], st.wifi_ip[3],
                  st.mqtt_state,
+                 st.time_synced ? 1u : 0u,
+                 (unsigned long)st.time_epoch,
+                 (unsigned long)st.esp_free_heap,
+                 (unsigned long)st.mqtt_reconnects,
+                 (unsigned long)st.mqtt_disconnects,
                  (unsigned long)st.pings_sent,
                  (unsigned long)st.pongs_received,
                  (unsigned long)st.ping_timeouts,
@@ -461,6 +542,8 @@ static void cmd_esp(BaseSequentialStream *chp, int argc, char *argv[])
                  (unsigned long)st.upload_timeouts,
                  (unsigned long)st.uploads_queued,
                  (unsigned long)st.uploads_dropped,
+                 (unsigned long)st.uploads_retried,
+                 (unsigned long)st.esp_watchdog_resets,
                  st.last_pong_seq,
                  st.last_pong_len,
                  st.last_upload_status);
@@ -512,7 +595,90 @@ static void cmd_dfu(BaseSequentialStream *chp, int argc, char *argv[])
     }
 }
 
+static void cmd_reboot(BaseSequentialStream *chp, int argc, char *argv[])
+{
+    (void)argv;
+    if (argc != 0) {
+        chprintf(chp, "Usage: reboot\r\n");
+        return;
+    }
+    chprintf(chp, "rebooting...\r\n");
+    chThdSleepMilliseconds(100);
+    NVIC_SystemReset();
+    while (true) {
+    }
+}
+
+static void cmd_status(BaseSequentialStream *chp, int argc, char *argv[])
+{
+    (void)argv;
+    if (argc != 0) {
+        chprintf(chp, "Usage: status\r\n");
+        return;
+    }
+    link_status_t st;
+    rfm69_status_t rs;
+    htu21_status_t hs;
+    sensor_status_t ss;
+    const ukhas_config_t *cfg = config_get();
+    link_get_status(&st);
+    rfm69_get_status(&rs);
+    htu21_get_status(&hs);
+    sensor_get_status(&ss);
+    uint32_t uptime_s =
+        (uint32_t)(chVTGetSystemTimeX() / CH_CFG_ST_FREQUENCY);
+
+    chprintf(chp, "status uptime=%lus fw=%u.%u.%u origin=%s\r\n",
+             (unsigned long)uptime_s,
+             st.fw_major, st.fw_minor, st.fw_patch, cfg->origin);
+    chprintf(chp,
+             " esp ready=%u wifi=%u mqtt=%u time_sync=%u epoch=%lu "
+             "free_heap=%lu reconnects=%lu disconnects=%lu\r\n",
+             st.esp_ready ? 1u : 0u, st.wifi_state, st.mqtt_state,
+             st.time_synced ? 1u : 0u, (unsigned long)st.time_epoch,
+             (unsigned long)st.esp_free_heap,
+             (unsigned long)st.mqtt_reconnects,
+             (unsigned long)st.mqtt_disconnects);
+    chprintf(chp,
+             " uploads sent=%lu ok=%lu failed=%lu timeouts=%lu queued=%lu "
+             "dropped=%lu retried=%lu esp_resets=%lu\r\n",
+             (unsigned long)st.uploads_sent, (unsigned long)st.uploads_ok,
+             (unsigned long)st.uploads_failed,
+             (unsigned long)st.upload_timeouts,
+             (unsigned long)st.uploads_queued,
+             (unsigned long)st.uploads_dropped,
+             (unsigned long)st.uploads_retried,
+             (unsigned long)st.esp_watchdog_resets);
+    uint8_t raw_state = !rfm_raw_mode ? 0u : (rfm_raw_only ? 2u : 1u);
+    chprintf(chp,
+             " rfm present=%u rx_packets=%lu crc_errors=%lu "
+             "fifo_overruns=%lu recoveries=%lu raw=%u\r\n",
+             rs.present ? 1u : 0u,
+             (unsigned long)rs.rx_packets,
+             (unsigned long)rs.rx_crc_errors,
+             (unsigned long)rs.rx_fifo_overruns,
+             (unsigned long)rs.rx_recoveries, raw_state);
+    chprintf(chp,
+             " htu present=%u fault=%u last_ok=%u temp=",
+             hs.present ? 1u : 0u, hs.diagnostic_fault ? 1u : 0u,
+             hs.last_read_ok ? 1u : 0u);
+    print_temp(chp, hs.temp_c_x100);
+    chprintf(chp, " rh=");
+    print_humidity(chp, hs.humidity_x100);
+    chprintf(chp,
+             " errors=%lu last_error=%u(%s) sensor=%s interval=%u "
+             "packets=%lu send_failed=%lu\r\n",
+             (unsigned long)hs.reads_failed, hs.last_error,
+             htu_error_str(hs.last_error),
+             cfg->sensor_enabled ? "on" : "off",
+             cfg->sensor_interval_s,
+             (unsigned long)ss.packets_queued,
+             (unsigned long)ss.packets_failed);
+}
+
 static const ShellCommand shell_commands[] = {
+    {"status", cmd_status},
+    {"reboot", cmd_reboot},
     {"esp", cmd_esp},
     {"cfg", cmd_cfg},
     {"rfm", cmd_rfm},
@@ -558,16 +724,23 @@ static THD_FUNCTION(rfm_rx_thread, arg)
 
     bool led_on = false;
     systime_t led_since = 0;
+    systime_t last_health = chVTGetSystemTime();
     while (true) {
         rfm69_packet_t pkt;
         if (rfm69_poll_packet(&pkt)) {
             if (rfm_raw_mode) {
                 rfm_print_raw_packet(&pkt);
             }
-            link_request_upload(pkt.data, pkt.len, pkt.rssi_dbm, 0);
+            if (!rfm_raw_only) {
+                link_request_upload(pkt.data, pkt.len, pkt.rssi_dbm, 0);
+            }
             palSetPad(GPIOC, GPIOC_LED_868);
             led_since = chVTGetSystemTime();
             led_on = true;
+        }
+        if (chVTTimeElapsedSinceX(last_health) >= MS2ST(5000)) {
+            last_health = chVTGetSystemTime();
+            (void)rfm69_health_check();
         }
         if (led_on && chVTTimeElapsedSinceX(led_since) >= MS2ST(500)) {
             palClearPad(GPIOC, GPIOC_LED_868);
@@ -599,6 +772,65 @@ static THD_FUNCTION(usb_thread, arg)
     }
 }
 
+static void iwdg_init(void)
+{
+    RCC->CSR |= RCC_CSR_LSION;
+    while ((RCC->CSR & RCC_CSR_LSIRDY) == 0u) {
+    }
+    IWDG->KR = 0xCCCCu;
+    IWDG->KR = 0x5555u;
+    IWDG->PR = 0x04u;     /* LSI / 64 */
+    IWDG->RLR = 2499u;    /* ~4 seconds timeout */
+    while (IWDG->SR & (IWDG_SR_PVU | IWDG_SR_RVU)) {
+    }
+    IWDG->KR = 0xAAAAu;
+}
+
+static void iwdg_feed(void)
+{
+    IWDG->KR = 0xAAAAu;
+}
+
+static void update_status_leds(uint32_t tick)
+{
+    link_status_t st;
+    htu21_status_t hs;
+    link_get_status(&st);
+    htu21_get_status(&hs);
+
+    /* PC15 green: solid on got-IP, blink while connecting, off otherwise. */
+    if (st.wifi_state == UKHAS_WIFI_GOT_IP) {
+        palSetPad(GPIOC, GPIOC_LED_WIFI);
+    } else if (st.wifi_state == UKHAS_WIFI_CONNECTING) {
+        if ((tick / 3u) & 1u) {
+            palSetPad(GPIOC, GPIOC_LED_WIFI);
+        } else {
+            palClearPad(GPIOC, GPIOC_LED_WIFI);
+        }
+    } else {
+        palClearPad(GPIOC, GPIOC_LED_WIFI);
+    }
+
+    /* PC13 aux: fast blink no MQTT, slow blink no time, double-blink sensor
+     * fault, solid when everything is healthy. */
+    bool aux = false;
+    if (!st.esp_ready || st.mqtt_state != UKHAS_MQTT_CONNECTED) {
+        aux = ((tick / 3u) & 1u) != 0u;
+    } else if (!st.time_synced) {
+        aux = ((tick / 10u) & 1u) != 0u;
+    } else if (hs.diagnostic_fault) {
+        uint32_t phase = tick % 20u;
+        aux = (phase == 0u || phase == 2u);
+    } else {
+        aux = true;
+    }
+    if (aux) {
+        palSetPad(GPIOC, GPIOC_LED_AUX);
+    } else {
+        palClearPad(GPIOC, GPIOC_LED_AUX);
+    }
+}
+
 int main(void)
 {
     halInit();
@@ -614,7 +846,11 @@ int main(void)
     chThdCreateStatic(waUsbThread, sizeof(waUsbThread), NORMALPRIO,
                       usb_thread, NULL);
 
+    iwdg_init();
+    uint32_t led_tick = 0;
     while (true) {
-        chThdSleepMilliseconds(1000);
+        iwdg_feed();
+        update_status_leds(led_tick++);
+        chThdSleepMilliseconds(100);
     }
 }

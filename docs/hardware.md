@@ -112,12 +112,16 @@ a normal hardware reset/power cycle also returns to the application because BOOT
 
 | Address range | Use |
 |---|---|
-| `0x08000000`–`0x0801F7FF` | Application firmware (126 KiB; linker limit) |
-| `0x0801F800`–`0x0801FFFF` | Persistent configuration page (last 2 KiB page) |
+| `0x08000000`–`0x0801EFFF` | Application firmware (124 KiB; linker limit) |
+| `0x0801F000`–`0x0801F7FF` | Persistent configuration slot A (2 KiB page) |
+| `0x0801F800`–`0x0801FFFF` | Persistent configuration slot B (2 KiB page; legacy slot location) |
 
 Persisted configuration includes Wi-Fi SSID/password, MQTT broker host/port,
-optional MQTT username/password, and gateway/node ID (`origin`). A normal
-DFU download of the application binary does not touch the configuration page.
+optional MQTT username/password, gateway/node ID (`origin`), NTP host, and sensor
+enable/interval. Each save writes the inactive slot with a sequence number and CRC, so a
+power loss during a save leaves the previous slot intact. Legacy single-slot configuration at
+`0x0801F800` is migrated automatically to slot A on first boot. A normal DFU download of the
+application binary does not touch either configuration page.
 
 ### ESP8266 SPI flash (512 KiB, non-FOTA)
 

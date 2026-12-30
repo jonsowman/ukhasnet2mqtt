@@ -24,7 +24,7 @@ ifeq ($(USE_THUMB),)
   USE_THUMB = yes
 endif
 ifeq ($(USE_PROCESS_STACKSIZE),)
-  USE_PROCESS_STACKSIZE = 0x200
+  USE_PROCESS_STACKSIZE = 0x300
 endif
 ifeq ($(USE_EXCEPTIONS_STACKSIZE),)
   USE_EXCEPTIONS_STACKSIZE = 0x400
@@ -82,7 +82,9 @@ TOPT = -mthumb -DTHUMB
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes
 CPPWARN = -Wall -Wextra -Wundef
 
-UDEFS = -DFW_VERSION=\"0.1.0\"
+UDEFS = -DFW_VERSION=\"0.1.0\" \
+        -DSHELL_MAX_LINE_LENGTH=160 \
+        -DSHELL_MAX_ARGUMENTS=8
 ULIBS = -lm -lc -lnosys
 
 RULESPATH = $(CHIBIOS)/os/common/ports/ARMCMx/compilers/GCC

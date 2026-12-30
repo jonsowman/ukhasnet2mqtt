@@ -14,6 +14,11 @@ typedef struct {
     uint8_t wifi_state;
     uint8_t wifi_ip[4];
     uint8_t mqtt_state;
+    bool time_synced;
+    uint32_t time_epoch;
+    uint32_t esp_free_heap;
+    uint32_t mqtt_reconnects;
+    uint32_t mqtt_disconnects;
 
     uint32_t pings_sent;
     uint32_t pongs_received;
@@ -31,6 +36,8 @@ typedef struct {
     uint32_t upload_timeouts;
     uint32_t uploads_queued;
     uint32_t uploads_dropped;
+    uint32_t uploads_retried;
+    uint32_t esp_watchdog_resets;
     uint8_t last_pong_seq;
     uint8_t last_pong_len;
     uint8_t last_upload_status;
